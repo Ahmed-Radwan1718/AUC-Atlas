@@ -1,4 +1,4 @@
-import { FieldValue, Timestamp, type DocumentSnapshot, type QueryDocumentSnapshot } from "firebase-admin/firestore";
+import { FieldValue, Filter, Timestamp, type DocumentSnapshot, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import type { DecodedIdToken, UserRecord } from "firebase-admin/auth";
 import { firebaseAuth, firestore } from "./firebase";
 import { updateRatingSummaryInTransaction } from "./professorRatingSummaries";
@@ -104,23 +104,53 @@ export async function professorReviews(id:string) {
   const snapshot=await firestore().collection("professorReviews").where("professorId","==",id).limit(100).get();
   return snapshot.docs.map(serializeReview).sort(byDate);
 }
-export async function courseReviews(code:string) {
-  const collection=firestore().collection("professorReviews"),result=new Map<string,Record<string,unknown>>();
-  const [current,legacy]=await Promise.all([
-    collection.where("courseCode","==",code).limit(100).get(),
-    collection.where("courseTaken","==",code).limit(100).get()
-  ]);
-  for(const snapshot of [current,legacy])snapshot.forEach(doc=>result.set(doc.id,serializeReview(doc)));
+// Newer documents store both field names. A single OR query reads each
+// matching document once. Preserve the old first-100-per-field contract,
+// including legacy documents with mismatched fields and tie ordering.
+async function reviewsByAliases(primary: string, legacy: string, value: string) {
+  const collection = firestore().collection("professorReviews");
+  const cap = 100;
+  const individual = (field: string) => collection.where(field, "==", value).limit(cap).get().then(s => s.docs);
+  let first: QueryDocumentSnapshot[], second: QueryDocumentSnapshot[];
+  try {
+    // Equality-only queries default to ascending document ID order, exactly
+    // as the original individual queries. A prefix is sufficient for a
+    // branch only when it contains its full cap or the union is exhausted.
+    const combined = await collection.where(Filter.or(
+      Filter.where(primary, "==", value), Filter.where(legacy, "==", value)
+    )).limit(cap + 1).get();
+    first = combined.docs.filter(doc => doc.get(primary) === value).slice(0, cap);
+    second = combined.docs.filter(doc => doc.get(legacy) === value).slice(0, cap);
+    if (combined.size > cap) {
+      const cursor = combined.docs[combined.docs.length - 1];
+      const finish = async (field: string, prefix: QueryDocumentSnapshot[]) => {
+        if (prefix.length === cap) return prefix;
+        const tail = await collection.where(field, "==", value)
+          .startAfter(cursor).limit(cap - prefix.length).get();
+        return [...prefix, ...tail.docs];
+      };
+      [first, second] = await Promise.all([finish(primary, first), finish(legacy, second)]);
+    }
+  } catch (error) {
+    // Existing deployments may not have a required index yet. Do not
+    // swallow authentication/permission errors or broaden the query.
+    if (!missingQueryIndex(error)) throw error;
+    [first, second] = await Promise.all([individual(primary), individual(legacy)]);
+  }
+  const result = new Map<string, Record<string, unknown>>();
+  for (const doc of [...first, ...second]) result.set(doc.id, serializeReview(doc));
   return [...result.values()].sort(byDate);
 }
-export async function authorReviews(uid:string) {
-  const collection=firestore().collection("professorReviews"),result=new Map<string,Record<string,unknown>>();
-  const [current,legacy]=await Promise.all([
-    collection.where("authorUid","==",uid).limit(100).get(),
-    collection.where("authorUserId","==",uid).limit(100).get()
-  ]);
-  for(const snapshot of [current,legacy])snapshot.forEach(doc=>result.set(doc.id,serializeReview(doc)));
-  return [...result.values()].sort(byDate);
+function missingQueryIndex(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  return (error.code === 9 || error.code === "failed-precondition") &&
+    /index/i.test(String("message" in error ? error.message : ""));
+}
+export async function courseReviews(code: string) {
+  return reviewsByAliases("courseCode", "courseTaken", code);
+}
+export async function authorReviews(uid: string) {
+  return reviewsByAliases("authorUid", "authorUserId", uid);
 }
 export async function ownedReview(id:string,uid:string) {
   const ref=firestore().collection("professorReviews").doc(id);
@@ -135,10 +165,22 @@ export async function submitReview(user:DecodedIdToken,fields:ReviewData,reviewD
     .collection("reviewSubmissionLimits").doc("hourly");
   const existing=collection.where("professorId","==",fields.professorId).where("authorUid","==",user.uid).limit(5);
   const legacy=collection.where("professorId","==",fields.professorId).where("authorUserId","==",user.uid).limit(5);
+  const combined=collection.where("professorId","==",fields.professorId).where(Filter.or(
+    Filter.where("authorUid","==",user.uid),Filter.where("authorUserId","==",user.uid)
+  )).limit(5);
   const now=Date.now(),windowMs=60*60*1000;
-  await db.runTransaction(async tx=>{
-    const [limit,old,newer]=await Promise.all([tx.get(limitRef),tx.get(existing),tx.get(legacy)]);
-    const ids=new Set([...old.docs,...newer.docs].map(d=>d.id));
+  const save = (useUnion: boolean) => db.runTransaction(async tx=>{
+    const limit=await tx.get(limitRef);
+    // The submission rule cares only whether five distinct documents exist.
+    // A union limited to five is exactly equivalent to the old two queries.
+    let ids: Set<string>;
+    if (useUnion) {
+      const matches=await tx.get(combined);
+      ids=new Set(matches.docs.map(d=>d.id));
+    } else {
+      const [old,newer]=await Promise.all([tx.get(existing),tx.get(legacy)]);
+      ids=new Set([...old.docs,...newer.docs].map(d=>d.id));
+    }
     if(ids.size>=5)throw new ReviewError("You can leave a maximum of 5 reviews for each professor.",409);
     const d=limit.data()||{},started=millis(d.windowStartedAt),active=started>0&&now<started+windowMs;
     const count=active?Math.max(0,Number(d.count||0)):0;
@@ -150,5 +192,11 @@ export async function submitReview(user:DecodedIdToken,fields:ReviewData,reviewD
       lastSubmissionAt:FieldValue.serverTimestamp(),expiresAt:Timestamp.fromMillis(current+windowMs)});
     tx.set(ref,reviewData);
   });
+  try { await save(true); }
+  catch(error) {
+    if(!missingQueryIndex(error)) throw error;
+    // A failed transaction must be restarted, not continued on its old ID.
+    await save(false);
+  }
   return ref;
 }

@@ -11,6 +11,11 @@ const INDEX = "materialDiscovery";
 const PROGRESS = "materialDiscoveryState";
 const BATCH_SIZE = 32;
 const LEASE_MS = 90_000;
+// Completion is normally permanent for the versioned v1 index. Recheck
+// periodically so an operator resetting the backfill can still take effect.
+const COMPLETE_RECHECK_MS = 60_000;
+let completedUntil = 0;
+let pendingBackfill: Promise<void> | undefined;
 
 const clean = (v: unknown, n = 80) =>
   String(v ?? "").trim().replace(/\s+/g, " ").slice(0, n);
@@ -82,18 +87,20 @@ export async function refreshMaterialDiscovery(materialId: string, uploadGroupId
 
 // A shared lease and cursor backfill old uploads in 32-document pages. This is
 // a one-time process amortized over visits, not a scan on every page load.
-async function backfillPage() {
+async function runBackfillPage() {
   const db = firestore();
   const stateRef = db.collection(PROGRESS).doc("v1");
   const token = randomUUID();
   const claimed = await db.runTransaction(async tx => {
     const state = (await tx.get(stateRef)).data() || {};
-    if (state.complete || Number(state.leaseUntilMs || 0) > Date.now()) return false;
+    if (state.complete) return "complete" as const;
+    if (Number(state.leaseUntilMs || 0) > Date.now()) return "busy" as const;
     tx.set(stateRef,{leaseOwner:token,leaseUntilMs:Date.now()+LEASE_MS},{merge:true});
-    return true;
+    return "claimed" as const;
   });
-  if (!claimed) return;
-  await db.runTransaction(async tx => {
+  if (claimed === "complete") { completedUntil = Date.now() + COMPLETE_RECHECK_MS; return; }
+  if (claimed !== "claimed") return;
+  const complete = await db.runTransaction(async tx => {
     const state = (await tx.get(stateRef)).data() || {};
     if (state.leaseOwner !== token) return;
     const cursor = clean(state.cursor, 180);
@@ -119,7 +126,17 @@ async function backfillPage() {
       cursor:source.docs.at(-1)?.id || cursor, complete:source.size < BATCH_SIZE,
       leaseOwner:"",leaseUntilMs:0
     },{merge:true});
+    return source.size < BATCH_SIZE;
   });
+  if (complete) completedUntil = Date.now() + COMPLETE_RECHECK_MS;
+}
+
+async function backfillPage() {
+  if (completedUntil > Date.now()) return;
+  if (pendingBackfill) return pendingBackfill;
+  const pending = runBackfillPage();
+  pendingBackfill = pending;
+  try { await pending; } finally { if (pendingBackfill === pending) pendingBackfill = undefined; }
 }
 
 export async function randomCourseMaterials(limit: unknown): Promise<Material[]> {

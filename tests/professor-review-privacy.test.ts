@@ -210,3 +210,84 @@ test("semester reviews use one protected batch with deduplication and partial fa
   assert.equal(invalid.status, 400);
   assert.equal(app.authorizedReadCalls, 3);
 });
+
+
+test("alias review queries read modern duplicates once and preserve legacy per-field caps", async () => {
+  const source = ts.transpileModule(read("server/professorReviews.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  type Row = { id: string; fields: Record<string, unknown> };
+  type Predicate = (row: Row) => boolean;
+  const rows: Row[] = [];
+  let reads = 0, queries = 0, failIndex = false, deny = false;
+  const filter = (field: string, op: string, value: string): Predicate => {
+    assert.equal(op, "==");
+    return row => row.fields[field] === value;
+  };
+  function query(pred: Predicate, cap = Infinity, after = ""): any {
+    return {
+      where(field: string | Predicate, op: string, value: string) {
+        const next = typeof field === "function" ? field : filter(field, op, value);
+        return query(row => pred(row) && next(row), cap, after);
+      },
+      limit(n: number) { return query(pred, n, after); },
+      startAfter(doc: { id: string }) { return query(pred, cap, doc.id); },
+      async get() {
+        queries++;
+        if (deny) throw Object.assign(Error("Permission denied"), { code: 7 });
+        if (failIndex) { failIndex = false; throw Object.assign(Error("Missing index"), { code: 9 }); }
+        const docs = rows.filter(row => row.id > after && pred(row))
+          .sort((a,b) => a.id.localeCompare(b.id)).slice(0,cap)
+          .map(row => ({ id: row.id, data: () => row.fields, get: (key: string) => row.fields[key] }));
+        reads += docs.length;
+        return { size: docs.length, docs };
+      }
+    };
+  }
+  const module = { exports: {} as Record<string, any> };
+  vm.runInNewContext(source, {
+    module, exports: module.exports,
+    require(id: string) {
+      if (id === "firebase-admin/firestore") return {
+        FieldValue: {}, Timestamp: class {},
+        Filter: { where: filter, or: (...filters: Predicate[]) => (row: Row) => filters.some(f => f(row)) }
+      };
+      if (id === "./firebase") return { firestore: () => ({ collection: () => query(() => true) }) };
+      if (id === "./professorRatingSummaries") return {};
+      throw Error("Unexpected import " + id);
+    }
+  });
+  const add = (id: string, fields: Record<string, unknown>) => rows.push({
+    id, fields: { createdAtIso: "2026-01-01T00:00:00Z", ...fields }
+  });
+  for (let i=0; i<20; i++) add("a"+String(i).padStart(3,"0"), {
+    courseCode:"MATH 2010", courseTaken:"MATH 2010", authorUid:"student", authorUserId:"student"
+  });
+  add("legacy", { courseTaken:"MATH 2010", authorUserId:"student" });
+  const expected = () => {
+    const ordered = [...rows].sort((a,b)=>a.id.localeCompare(b.id));
+    return [...new Set([
+      ...ordered.filter(row=>row.fields.courseCode==="MATH 2010").slice(0,100).map(row=>row.id),
+      ...ordered.filter(row=>row.fields.courseTaken==="MATH 2010").slice(0,100).map(row=>row.id)
+    ])];
+  };
+  const ids = (result: any[]) => Array.from(result, item=>item.id);
+  assert.deepEqual(ids(await module.exports.courseReviews("MATH 2010")),expected());
+  assert.equal(reads,21);
+  assert.equal(queries,1);
+  assert.equal((await module.exports.authorReviews("student")).length,21);
+  assert.equal(reads,42);
+  // Dense asymmetric data still returns the first 100 of each alias, including
+  // late legacy rows. Do not silently replace the old per-field cap with 100 total.
+  for(let i=0;i<120;i++) add("b"+String(i).padStart(3,"0"),{courseCode:"MATH 2010"});
+  for(let i=0;i<105;i++) add("z"+String(i).padStart(3,"0"),{courseTaken:"MATH 2010"});
+  reads=0; queries=0;
+  assert.deepEqual(ids(await module.exports.courseReviews("MATH 2010")),expected());
+  assert.ok(reads<=181);
+  assert.equal(queries,2);
+  // Missing composite indexes retain the original query behavior.
+  failIndex=true;
+  assert.deepEqual(ids(await module.exports.courseReviews("MATH 2010")),expected());
+  deny=true;
+  await assert.rejects(module.exports.courseReviews("MATH 2010"),/Permission denied/);
+});

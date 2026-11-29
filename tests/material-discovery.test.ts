@@ -150,9 +150,11 @@ test("after backfill, opening Courses reads no material documents",async()=>{
     material("file-"+i,"group-"+i,Date.UTC(2026,10,13,i))));
   await app.api.randomCourseMaterials(6);
   const oldReads=app.reads.courseMaterials;
+  const oldStateReads=app.reads.materialDiscoveryState;
   const second=await app.api.randomCourseMaterials(6);
   assert.equal(second.length,6);
   assert.equal(app.reads.courseMaterials,oldReads);
+  assert.equal(app.reads.materialDiscoveryState,oldStateReads);
   assert.ok(app.reads.materialDiscovery<= 12+2+15);
 });
 
