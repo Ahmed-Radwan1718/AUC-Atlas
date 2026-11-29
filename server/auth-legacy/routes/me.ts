@@ -233,9 +233,12 @@ export default async function handler(req: LegacyRequest, res: LegacyReply) {
           }
         }
 
-        if (nextAucIdRef && aucIdLookupKey !== currentAucIdLookupKey) {
+        let reservationChanged = false;
+        if (nextAucIdRef) {
           const aucIdDoc = await transaction.get(nextAucIdRef);
           const aucIdData = aucIdDoc.exists ? aucIdDoc.data() || {} : {};
+          reservationChanged = !aucIdDoc.exists || aucIdData.uid !== decodedUser.uid ||
+            aucIdData.aucId !== aucId || aucIdData.aucIdLookupKey !== aucIdLookupKey;
 
           if (aucIdDoc.exists && (aucIdData.uid || "") !== decodedUser.uid) {
             throw createProfileError("This AUC ID number is already used by another account.", 409);
@@ -265,13 +268,18 @@ export default async function handler(req: LegacyRequest, res: LegacyReply) {
           updateData.createdAt = now;
         }
 
-        transaction.set(userRef, updateData, { merge: true });
+        // Preserve missing-field repairs and change timestamps; otherwise do
+        // not rewrite an unchanged profile merely to bump updatedAt.
+        const profileChanged = !userDoc.exists || displayNameChanged || aucIdChanged ||
+          userData.fullName !== fullName || userData.aucId !== aucId ||
+          userData.aucIdLookupKey !== aucIdLookupKey || userData.major !== major;
+        if (profileChanged) transaction.set(userRef, updateData, { merge: true });
 
         if (oldAucIdRef && currentAucIdLookupKey !== aucIdLookupKey) {
           transaction.delete(oldAucIdRef);
         }
 
-        if (nextAucIdRef) {
+        if (nextAucIdRef && reservationChanged) {
           transaction.set(nextAucIdRef, {
             uid: decodedUser.uid,
             aucId,
@@ -281,9 +289,9 @@ export default async function handler(req: LegacyRequest, res: LegacyReply) {
         }
       });
 
-      const userRecord = await admin.auth().updateUser(decodedUser.uid, {
-        displayName: fullName
-      });
+      const userRecord = existingUserRecord.displayName === fullName
+        ? existingUserRecord
+        : await admin.auth().updateUser(decodedUser.uid, { displayName: fullName });
       const updatedUserDoc = await userRef.get();
       const userData = updatedUserDoc.exists ? updatedUserDoc.data() || {} : {};
       const savedFullName = userData.fullName || userRecord.displayName || fullName;

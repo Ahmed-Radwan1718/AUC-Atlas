@@ -544,3 +544,76 @@ test("shared UI reads deduplicate, expire, isolate accounts and invalidate on mu
   assert.equal(calls, 13);
   cancel();
 });
+
+
+// Exercise both real POST handlers with a transactional Firestore fake.
+// The saved payloads are kept in the route's VM realm for strict comparisons.
+test("saved academic tools write only when the validated persisted payload changes", async () => {
+  const util = await import("node:util");
+  for (const route of ["academic-progress", "semester-plan"]) {
+    const source = ts.transpileModule(read("app/api/" + route + "/route.ts"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText;
+    const module = { exports: {} as Record<string, any> };
+    const stored = new Map<string, any>();
+    let reads = 0, writes = 0, rateChecks = 0, signedIn = true;
+    let creditChecks = 0;
+    const db = {
+      collection: (_name: string) => ({ doc: (_uid: string) => ({
+        collection: (_tools: string) => ({ doc: (id: string) => id })
+      }) }),
+      async runTransaction(callback: any) {
+        return callback({
+          async get(id: string) {
+            reads++;
+            return { exists: stored.has(id), data: () => stored.get(id) };
+          },
+          set(id: string, data: any) { writes++; stored.set(id, data); }
+        });
+      }
+    };
+    vm.runInNewContext(source, {
+      module, exports: module.exports,
+      require(id: string) {
+        if (id === "next/server") return { NextResponse: { json: (body: any, options?: any) => ({ body, status: options?.status || 200 }) } };
+        if (id === "node:util") return util;
+        if (id === "firebase-admin/firestore") return { FieldValue: { serverTimestamp: () => writes + 1 } };
+        if (id.endsWith("/server/firebase")) return { firestore: () => db };
+        if (id.endsWith("/server/session")) return { optionalSessionUser: async () => signedIn ? { uid: "student" } : null };
+        if (id.endsWith("/server/security")) return { consumeRateLimit: async () => { rateChecks++; }, RateLimitError: class extends Error {} };
+        if (id.endsWith("/data/courses")) return { courses: [{ code: "MENG 1000" }] };
+        if (id.endsWith("/lib/semesterCredits")) return {
+          SEMESTER_COURSE_LIMIT: 20, semesterCreditViolation: () => { creditChecks++; return null; }
+        };
+        throw Error("Unexpected import " + id);
+      }
+    });
+    const post = (body: any) => module.exports.POST({ json: async () => body });
+    const payloads = route === "academic-progress"
+      ? [
+          [{ type: "degree", progress: { major: "Engineering", completedKeys: ["1-2"] } }, { type: "degree", progress: { major: "Engineering", completedKeys: ["1-2", "1-3"] } }, "degree-progress"],
+          [{ type: "gpa", calculator: { semesters: [{ name: "Semester 1", courses: [{ name: "Math", credits: "3", grade: "4.0" }] }] } }, { type: "gpa", calculator: { semesters: [{ name: "Semester 1", courses: [{ name: "Math", credits: "3", grade: "3.7" }] }] } }, "gpa-calculator"]
+        ]
+      : [[{ semesters: [] }, { semesters: [{ name: "Fall 2026", courses: ["MENG 1000"] }] }, "semester-plan"]];
+    for (const [original, changed, id] of payloads) {
+      const before = writes;
+      assert.equal((await post(original)).status, 200);
+      assert.equal(writes, before + 1, "first save must create a document, even when empty");
+      const timestamp = stored.get(id as string).updatedAt;
+      assert.equal((await post(original)).status, 200);
+      assert.equal(writes, before + 1, "identical save should not write");
+      assert.equal(stored.get(id as string).updatedAt, timestamp);
+      assert.equal((await post(changed)).status, 200);
+      assert.equal(writes, before + 2, "changed save must persist");
+      assert.equal((await post(changed)).status, 200);
+      assert.equal(writes, before + 2);
+    }
+    assert.equal(reads, payloads.length * 4);
+    assert.equal(rateChecks, payloads.length * 4);
+    if (route === "semester-plan") assert.equal(creditChecks, 4);
+    signedIn = false;
+    const before = writes;
+    assert.equal((await post(payloads[0][0])).status, 401);
+    assert.equal(writes, before);
+  }
+});

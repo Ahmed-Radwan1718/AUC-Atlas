@@ -61,6 +61,8 @@ test("session verification reuses only the current request's authoritative user 
   let record = { uid: token.uid, email: token.email, emailVerified: true, disabled: false };
   let authReads = 0, sessionReads = 0, sessionWrites = 0, verifications = 0;
   let revoked = false, tokenRevoked = false;
+  let lastSeenAt = new Date();
+  let transactionQueue = Promise.resolve();
   const verify = async (_value: string, checkRevoked: boolean) => {
     assert.equal(checkRevoked, true);
     verifications++;
@@ -73,14 +75,21 @@ test("session verification reuses only the current request's authoritative user 
       sessionReads++;
       return { exists: true, data: () => ({
         uid: token.uid, sessionId, expiresAt: new Date(Date.now() + 60000),
-        lastSeenAt: new Date(), revokedAt: revoked ? new Date() : null
+        lastSeenAt, revokedAt: revoked ? new Date() : null
       }) };
     },
     async set() { sessionWrites++; }
   };
   const db = { collection: (_name: string) => ({ doc: (_uid: string) => ({
     collection: (_name: string) => ({ doc: (_hash: string) => ref })
-  }) }) };
+  }) }), runTransaction(callback: any) {
+    const result = transactionQueue.then(() => callback({
+      get: () => ref.get(),
+      update: (_ref: any, data: any) => { sessionWrites++; lastSeenAt = data.lastSeenAt; }
+    }));
+    transactionQueue = result.then(() => undefined, () => undefined);
+    return result;
+  } };
   vm.runInNewContext(source, {
     module, exports: module.exports, Date, process: { env: {} },
     require(id: string) {
@@ -113,6 +122,10 @@ test("session verification reuses only the current request's authoritative user 
   assert.equal(second.verifiedUserRecord, record);
   assert.equal(authReads, 2);
   assert.equal(verifications, 2);
+  lastSeenAt = new Date(Date.now() - 10 * 60 * 1000);
+  const simultaneous = await Promise.all([module.exports.optionalSessionUser(request), module.exports.optionalSessionUser(request)]);
+  assert.ok(simultaneous.every(Boolean));
+  assert.equal(sessionWrites, 1, "simultaneous stale sessions must touch only once");
   revoked = true;
   assert.equal(await module.exports.optionalSessionUser(request), null);
   revoked = false;

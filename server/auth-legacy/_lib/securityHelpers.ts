@@ -866,12 +866,27 @@ async function getSiteSessionUser(req: any, options: any) {
     Date.now() - lastSeenAtMs >
       SITE_SESSION_TOUCH_COOLDOWN_MS
   ) {
-    await saveSiteSession(
-      decodedUser.uid,
-      sessionHash,
-      req,
-      { create: false }
-    );
+    // Recheck the shared session in a transaction: another request may have
+    // already touched it, or the session may have been revoked/deleted.
+    await admin.firestore().runTransaction(async (tx: any) => {
+      const latest = await tx.get(sessionRef);
+      const current = latest.data() || {};
+      if (!latest.exists || !isSiteSessionActive(current) ||
+          String(current.uid || "").trim() !== decodedUser.uid ||
+          String(current.sessionId || "").trim() !== sessionHash) {
+        const error = new Error("account-session-invalid");
+        error.statusCode = 401;
+        error.revokedReason = current.revokedReason || "";
+        throw error;
+      }
+      const touched = sessionTimestampToMillis(current.lastSeenAt || current.createdAt);
+      if (!touched || Date.now() - touched > SITE_SESSION_TOUCH_COOLDOWN_MS) {
+        tx.update(sessionRef, Object.assign({}, getSessionDetailsFromRequest(req), {
+          uid: decodedUser.uid, sessionId: sessionHash,
+          lastSeenAt: admin.firestore.FieldValue.serverTimestamp()
+        }));
+      }
+    });
   }
 
   // Reuse the authoritative record only within this verified session result.

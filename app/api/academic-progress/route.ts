@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
+import { isDeepStrictEqual } from "node:util";
 import { firestore } from "../../../server/firebase";
 import { optionalSessionUser } from "../../../server/session";
 import { consumeRateLimit, RateLimitError } from "../../../server/security";
@@ -78,20 +79,27 @@ export async function POST(request: NextRequest) {
     });
     const body = object(await request.json());
     const type = clean(body.type, 30);
-    const tools = firestore().collection("users").doc(user.uid).collection("savedTools");
+    const db = firestore();
+    const tools = db.collection("users").doc(user.uid).collection("savedTools");
+    // Compare inside a transaction so concurrent saves cannot race the no-op check.
+    async function saveChanged(id: string, data: RecordValue) {
+      const ref = tools.doc(id);
+      await db.runTransaction(async tx => {
+        const existing = await tx.get(ref);
+        const stored = existing.data() || {};
+        if (existing.exists && Object.keys(data).every(key => isDeepStrictEqual(stored[key], data[key]))) return;
+        tx.set(ref, { ...data, updatedAt: FieldValue.serverTimestamp() });
+      });
+    }
     if (type === "degree") {
       const progress = cleanDegree(body.progress);
       if (!progress.major) return NextResponse.json({ error: "A saved major is required." }, { status: 400 });
-      await tools.doc("degree-progress").set({
-        ...progress, updatedAt: FieldValue.serverTimestamp()
-      });
+      await saveChanged("degree-progress", progress);
       return NextResponse.json({ success: true, degreeProgress: progress });
     }
     if (type === "gpa") {
       const calculator = cleanGpa(body.calculator);
-      await tools.doc("gpa-calculator").set({
-        ...calculator, updatedAt: FieldValue.serverTimestamp()
-      });
+      await saveChanged("gpa-calculator", calculator);
       return NextResponse.json({ success: true, gpaCalculator: calculator });
     }
     return NextResponse.json({ error: "Choose which academic progress to save." }, { status: 400 });

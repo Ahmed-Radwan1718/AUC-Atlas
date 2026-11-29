@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
+import { isDeepStrictEqual } from "node:util";
 import { courses } from "../../../data/courses";
 import { SEMESTER_COURSE_LIMIT, semesterCreditViolation } from "../../../lib/semesterCredits";
 import { firestore } from "../../../server/firebase";
@@ -73,9 +74,12 @@ export async function POST(request: NextRequest) {
     const ref = db.collection("users").doc(user.uid).collection("savedTools").doc("semester-plan");
     const violation = await db.runTransaction(async tx => {
       const existing = await tx.get(ref);
-      const previous = cleanPlan(existing.data()?.semesters) || [];
+      const stored = existing.data()?.semesters;
+      const previous = cleanPlan(stored) || [];
       const error = semesterCreditViolation(semesters, previous);
       if (error) return error;
+      // Do not create an update timestamp for an identical persisted plan.
+      if (existing.exists && isDeepStrictEqual(stored, semesters)) return null;
       tx.set(ref, { semesters, updatedAt: FieldValue.serverTimestamp() });
       return null;
     });

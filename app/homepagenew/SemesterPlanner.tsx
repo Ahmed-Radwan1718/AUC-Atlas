@@ -121,6 +121,7 @@ export default function SemesterPlanner() {
   const [revision, setRevision] = useState(0);
   const latestRevision = useRef(0);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const lastSavedPlan = useRef<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -142,6 +143,7 @@ export default function SemesterPlanner() {
         if (!response.ok) throw new Error("Could not load saved semesters.");
         if (!live) return;
         if (Array.isArray(saved.semesters) && (saved.hasSavedPlan || saved.semesters.length)) {
+          lastSavedPlan.current = JSON.stringify(saved.semesters);
           setSemesters(saved.semesters);
           setActive(saved.semesters[0]?.name || "");
         }
@@ -171,16 +173,25 @@ export default function SemesterPlanner() {
     const timer = window.setTimeout(() => {
       setSaveState("saving");
       const save = async () => {
+        // A newer queued revision supersedes an unsent one. Always serialize
+        // the newest save after any request already in flight.
+        if (latestRevision.current !== thisRevision) return;
+        const signature = JSON.stringify(snapshot);
+        if (lastSavedPlan.current === signature) return;
         const response = await fetch("/api/semester-plan", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify({ semesters: snapshot })
         });
-        if (!response.ok) throw new Error("Could not save semester plan.");
+        if (!response.ok) {
+          lastSavedPlan.current = null;
+          throw new Error("Could not save semester plan.");
+        }
+        lastSavedPlan.current = signature;
         invalidateSharedHomepageReads("/api/semester-plan");
       };
-      const pending = saveQueue.current.catch(() => undefined).then(save);
+      const pending = saveQueue.current.catch(() => { lastSavedPlan.current = null; }).then(save);
       saveQueue.current = pending;
       void pending.then(
         () => { if (latestRevision.current === thisRevision) setSaveState("saved"); },

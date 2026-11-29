@@ -43,7 +43,8 @@ export async function optionalSessionUser(request: { cookies: { get(name: string
     if (!user.emailVerified || !isAllowedAucEmail(accountEmail) || isProfessorEmail(accountEmail)) return null;
 
     const hash = sessionHash(sessionId);
-    const ref = firestore().collection("users").doc(decoded.uid).collection("sessions").doc(hash);
+    const db = firestore();
+    const ref = db.collection("users").doc(decoded.uid).collection("sessions").doc(hash);
     const snapshot = await ref.get();
     if (!snapshot.exists) return null;
     const data = snapshot.data() || {};
@@ -52,7 +53,17 @@ export async function optionalSessionUser(request: { cookies: { get(name: string
 
     const lastSeen = millis(data.lastSeenAt || data.createdAt);
     if (!lastSeen || Date.now() - lastSeen > touchCooldown) {
-      await ref.set({ lastSeenAt: FieldValue.serverTimestamp() }, { merge: true });
+      const active = await db.runTransaction(async tx => {
+        const fresh = await tx.get(ref);
+        const current = fresh.data() || {};
+        if (!fresh.exists || current.revokedAt || millis(current.expiresAt) <= Date.now() ||
+            String(current.uid || "").trim() !== decoded.uid || String(current.sessionId || "").trim() !== hash) return false;
+        const touched = millis(current.lastSeenAt || current.createdAt);
+        if (!touched || Date.now() - touched > touchCooldown)
+          tx.update(ref, { lastSeenAt: FieldValue.serverTimestamp() });
+        return true;
+      });
+      if (!active) return null;
     }
     return Object.defineProperty({ ...decoded }, "verifiedUserRecord", {
       value: user, enumerable: false, writable: false, configurable: false
