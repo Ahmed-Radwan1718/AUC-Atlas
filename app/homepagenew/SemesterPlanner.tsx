@@ -7,7 +7,7 @@ import { courses } from "../../data/courses";
 import { useSearchResultMotion } from "../../lib/useSearchResultMotion";
 import { DEGREE_REQUIREMENTS } from "../../data/degree-requirements";
 import type { DegreeRequirementGroup } from "./degreeProgressSummary";
-import { readSharedHomepageJson, type HomepageAccount, type HomepageProgress } from "../../lib/sharedHomepageReads";
+import { readSharedHomepageJson, invalidateSharedHomepageReads, type HomepageAccount, type HomepageProgress } from "../../lib/sharedHomepageReads";
 
 type Semester = { name: string; courses: string[] };
 type AccountState = "loading" | "signed-in" | "guest" | "error";
@@ -133,16 +133,13 @@ export default function SemesterPlanner() {
           const progress = await readSharedHomepageJson<HomepageProgress>("/api/academic-progress");
           return progress.response.ok ? { me: me.data, progress: progress.data } : null;
         }).catch(() => null);
-        const response = await fetch("/api/semester-plan", {
-          credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }
-        });
+        const { response, data: saved } = await readSharedHomepageJson<{ semesters?: Semester[]; hasSavedPlan?: boolean }>("/api/semester-plan");
         if (!live) return;
         if (response.status === 401) {
           setAccount("guest");
           return;
         }
         if (!response.ok) throw new Error("Could not load saved semesters.");
-        const saved = await response.json() as { semesters?: Semester[]; hasSavedPlan?: boolean };
         if (!live) return;
         if (Array.isArray(saved.semesters) && (saved.hasSavedPlan || saved.semesters.length)) {
           setSemesters(saved.semesters);
@@ -181,6 +178,7 @@ export default function SemesterPlanner() {
           body: JSON.stringify({ semesters: snapshot })
         });
         if (!response.ok) throw new Error("Could not save semester plan.");
+        invalidateSharedHomepageReads("/api/semester-plan");
       };
       const pending = saveQueue.current.catch(() => undefined).then(save);
       saveQueue.current = pending;

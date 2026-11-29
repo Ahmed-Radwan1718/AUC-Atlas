@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { usePathname } from "next/navigation";
 import { AUC_MAJOR_OPTIONS } from "../data/major-options";
 import { enrollmentTermOptions, isValidEnrollmentTerm } from "../lib/enrollmentTerm";
-import { readSharedHomepageJson, type HomepageAccount } from "../lib/sharedHomepageReads";
+import { readSharedHomepageJson, invalidateSharedHomepageReads, type HomepageAccount } from "../lib/sharedHomepageReads";
 import "./profile-setup-gate.css";
 
 type Profile = {
@@ -44,12 +44,9 @@ export default function ProfileSetupGate() {
           const enrollmentTerm = isValidEnrollmentTerm(rawTerm) ? rawTerm : "";
           return { signedIn: true, major, enrollmentTerm, complete: Boolean(major && enrollmentTerm) };
         })
-      : fetch("/api/profile-onboarding", {
-          method: "GET", credentials: "same-origin", cache: "no-store",
-          headers: { Accept: "application/json" }, signal: controller.signal
-        }).then(async response => {
+      : readSharedHomepageJson<Profile>("/api/profile-onboarding").then(({ response, data }) => {
           if (!response.ok) throw new Error("Profile setup could not be loaded.");
-          return response.json() as Promise<Profile>;
+          return data;
         });
     void request.then(data => {
       if (controller.signal.aborted) return;
@@ -98,6 +95,7 @@ export default function ProfileSetupGate() {
       if (!response.ok || !data.complete) {
         throw new Error(data.error || "Could not save your information.");
       }
+      invalidateSharedHomepageReads("/api/me", "/api/profile-onboarding", "/api/academic-progress");
       setProfile(data);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not save your information.");

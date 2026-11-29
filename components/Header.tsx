@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import "./header.css";
 import { SEARCH_REVIEW_SESSION_ENDED } from "../features/home/searchReviewCounts";
-import { readSharedHomepageJson, cancelSharedHomepageReads } from "../lib/sharedHomepageReads";
+import { readSharedHomepageJson, beginSharedSessionTransition, endSharedSessionTransition } from "../lib/sharedHomepageReads";
 
 type AtlasUser = { photoURL?: string; isAdmin?: boolean };
 type SessionResponse = { signedIn?: boolean; user?: AtlasUser };
@@ -133,7 +133,7 @@ export default function Header() {
   }, []);
 
   async function logout() {
-    cancelSharedHomepageReads();
+    beginSharedSessionTransition();
     window.dispatchEvent(new Event(SEARCH_REVIEW_SESSION_ENDED));
     setLoggingOut(true);
     try {
@@ -142,6 +142,7 @@ export default function Header() {
         headers: { "Content-Type": "application/json" }, body: "{}"
       });
     } catch {}
+    endSharedSessionTransition();
     clearSignedInFlags();
     setUser(null);
     setAccountOpen(false);

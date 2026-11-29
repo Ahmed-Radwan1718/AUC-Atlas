@@ -1,6 +1,7 @@
 // @ts-nocheck
 // Original AUC Atlas My Account behavior, retained in one isolated compatibility module.
 // The new Next.js layout provides the header/footer and mounts this after hydration.
+import { invalidateSharedHomepageReads, beginSharedSessionTransition, endSharedSessionTransition } from "../../lib/sharedHomepageReads";
 import { courses } from "../../data/courses";
 import { professors } from "../../data/professors";
 import { populateReviewCourseSelect, setupReviewSearchSelect, setupReviewChoiceMenus, setupReviewCompactControls } from "../professors/reviewControls";
@@ -296,6 +297,7 @@ export function initializeAccounts(activityOnly = false){
         throw new Error(data.error || "Could not update profile photo.");
       }
 
+      if (payload?.action !== "signature") invalidateSharedHomepageReads("/api/me");
       return data;
     }
 
@@ -1715,6 +1717,7 @@ function getAccountReviewProfessorUrl(professorId) {
           );
         } catch (error) {}
 
+        endSharedSessionTransition();
         window.location.replace("/");
       } catch (error) {
         showMessage(
@@ -2141,6 +2144,7 @@ function getAccountReviewProfessorUrl(professorId) {
           throw new Error(data.error || "Could not save your details.");
         }
 
+        invalidateSharedHomepageReads("/api/me", "/api/profile-onboarding", "/api/academic-progress");
         hydrateAccountDetails(data.user);
         showMessage(detailsMessage, "Account details saved.", "success");
       } catch (error) {
@@ -2878,6 +2882,8 @@ function getAccountReviewProfessorUrl(professorId) {
     });
 
     logoutButton?.addEventListener("click", async function () {
+      beginSharedSessionTransition();
+      try {
       await fetch("/api/logout", {
         method: "POST",
         credentials: "same-origin",
@@ -2886,6 +2892,7 @@ function getAccountReviewProfessorUrl(professorId) {
         },
         body: JSON.stringify({})
       }).catch(function () {});
+      } finally { endSharedSessionTransition(); }
 
       try {
         localStorage.removeItem("auc-atlas-signed-in");

@@ -1,6 +1,7 @@
 // @ts-nocheck
 // Existing AUC Atlas interaction logic retained during the TypeScript migration.
 // The legacy DOM implementation is isolated so the new application uses no standalone JS files.
+import { readSharedHomepageJson, invalidateSharedHomepageReads } from "../../lib/sharedHomepageReads";
 import { DEGREE_REQUIREMENTS } from "../../data/degree-requirements";
 
 
@@ -446,23 +447,9 @@ export function mountDegreeProgression() {
       showDegreeSaveMessage("", "");
 
       try {
-        const response = await fetch(
-          "/api/academic-progress",
-          {
-            method: "GET",
-            credentials: "same-origin",
-            cache: "no-store",
-            headers: {
-              Accept: "application/json"
-            }
-          }
-        );
+        const { response, data } = await readSharedHomepageJson("/api/academic-progress");
 
-        const data = await response
-          .json()
-          .catch(function () {
-            return {};
-          });
+        
 
         if (!response.ok) {
           throw new Error(
@@ -556,6 +543,7 @@ export function mountDegreeProgression() {
           );
         }
 
+        invalidateSharedHomepageReads("/api/academic-progress");
         showDegreeSaveMessage(
           "Degree progress saved.",
           "success"
@@ -651,16 +639,7 @@ export function mountDegreeProgression() {
 
     async function requireSignedIn() {
       try {
-        const response = await fetch("/api/me", {
-          method: "GET",
-          credentials: "same-origin",
-          cache: "no-store",
-          headers: { "Accept": "application/json" }
-        });
-
-        const data = await response.json().catch(function () {
-          return {};
-        });
+        const { response, data } = await readSharedHomepageJson("/api/me");
 
         if (!response.ok || !data.signedIn || !data.user) {
           throw new Error("Please log in to view degree progression.");
