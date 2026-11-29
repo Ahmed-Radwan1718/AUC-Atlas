@@ -15,6 +15,8 @@ type RawReview={professorId?:string;professorName?:string;rating?:number};
 function harness(initial:RawReview[]=[]){
   const raw=new Map(initial.map((x,i)=>["review-"+i,{...x}]));
   let stored:any=undefined,sourceScans=0,summaryReads=0;
+  let cached: Promise<any> | undefined;
+  let invalidations = 0;
   const summaryRef={kind:"summary",async get(){
     summaryReads++;return {exists:Boolean(stored),data:()=>stored};
   }};
@@ -55,20 +57,29 @@ function harness(initial:RawReview[]=[]){
   };
   const module:{exports:Record<string,any>}={exports:{}};
   vm.runInNewContext(compiled,{
-    module,exports:module.exports,Promise,Date,Map,Number,Object,
+    module,exports:module.exports,Promise,Date,Map,Number,Object,process:{env:{}},
     require(id:string){
       if(id==="./firebase")return {firestore:()=>db};
+      if(id==="next/cache")return {unstable_cache(fn:()=>Promise<any>,_keys:string[],opts:any){
+        assert.equal(opts.revalidate,30);
+        assert.ok(opts.tags.includes("ratings"));
+        return ()=>cached ??= fn();
+      }};
+      if(id==="./sharedReadCache")return {PROFESSOR_RATINGS_TAG:"ratings",invalidateSharedRead(tag:string){
+        assert.equal(tag,"ratings"); cached=undefined; invalidations++;
+      }};
       throw Error("Unexpected import "+id);
     }
   },{filename:"professorRatingSummaries.ts"});
   const api=module.exports as {
     getProfessorRatingSnapshot:()=>Promise<any>;
+    invalidateProfessorRatingCache:()=>void;
     updateRatingSummaryInTransaction:(tx:any,changes:any[])=>Promise<void>;
     professorDirectorySummaries:(stats:any)=>Record<string,any>;
     homepageProfessorRankings:(stats:any)=>any[];
   };
   return {api,db,raw,get sourceScans(){return sourceScans;},
-    get summaryReads(){return summaryReads;},get stored(){return stored;}};
+    get summaryReads(){return summaryReads;},get stored(){return stored;},get invalidations(){return invalidations;}};
 }
 
 const x=(professorId:string,rating:number,name?:string)=>
@@ -87,9 +98,11 @@ test("bootstraps once and later homepage/directory calls do not rescan reviews",
   const rankings=app.api.homepageProfessorRankings(first);
   assert.deepEqual(Array.from(rankings).map(x=>x.professorId),["p1","p2"]);
   assert.equal(rankings[0].averageRating,4);
+  const beforeReads=app.summaryReads;
   const second=await app.api.getProfessorRatingSnapshot();
   assert.equal(second.reviewCount,4);
   assert.equal(app.sourceScans,1);
+  assert.equal(app.summaryReads,beforeReads);
 });
 
 test("a new review updates both total count and professor rating atomically",async()=>{
@@ -167,4 +180,21 @@ test("all actual review deletion/write paths maintain the rating summaries",()=>
   assert.match(admin,/updateRatingSummaryInTransaction\(tx,/);
   assert.match(account,/deleteQueryReviews/);
   assert.match(reviews,/getProfessorRatingSnapshot/);
+});
+
+test("rating mutations invalidate shared aggregate reads only after commit", async () => {
+  const app=harness([x("p1",5)]);
+  await app.api.getProfessorRatingSnapshot();
+  await app.db.runTransaction(async tx=>{
+    await app.api.updateRatingSummaryInTransaction(tx,[{before:null,after:x("p1",3)}]);
+  });
+  assert.equal(app.invalidations,0);
+  app.api.invalidateProfessorRatingCache();
+  assert.equal(app.invalidations,1);
+  const next=await app.api.getProfessorRatingSnapshot();
+  assert.equal(next.reviewCount,2);
+  assert.equal(app.api.professorDirectorySummaries(next).p1.averageRating,4);
+  assert.equal(app.sourceScans,1);
+  for (const file of ["app/api/professor-reviews/route.ts","server/auth-legacy/routes/admin.ts","server/auth-legacy/routes/delete-account.ts"])
+    assert.match(read(file), /invalidateProfessorRatingCache\(\)/);
 });

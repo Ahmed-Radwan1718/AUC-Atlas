@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { DocumentData } from "firebase-admin/firestore";
+import { unstable_cache } from "next/cache";
+import { MATERIAL_SEARCH_TAG } from "../../../server/sharedReadCache";
 import { firestore } from "../../../server/firebase";
 import { optionalSessionUser } from "../../../server/session";
 import { consumeRateLimit, RateLimitError } from "../../../server/security";
@@ -8,7 +10,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type IndexedMaterial = { id: string; data: DocumentData; createdAtMillis: number };
-let cache: { expiresAt: number; materials: IndexedMaterial[] } = { expiresAt: 0, materials: [] };
+const searchFields = ["status", "title", "courseCode", "courseTitle", "professor", "semester",
+  "materialType", "type", "category", "fileName", "createdAt", "createdAtIso"] as const;
 function clean(value: unknown, length: number): string {
   return String(value || "").trim().replace(/\s+/g, " ").slice(0, length);
 }
@@ -36,20 +39,42 @@ function scoreMaterial(query: string, data: DocumentData) {
   if (text.includes(q)) score += 80;
   return score;
 }
-async function materialIndex(): Promise<IndexedMaterial[]> {
-  if (cache.expiresAt > Date.now()) return cache.materials;
+async function readMaterialIndex(): Promise<IndexedMaterial[]> {
   const collection = firestore().collection("courseMaterials");
   // Use the same composite index as homepage previews. If it is unavailable,
   // surface the query failure instead of reading unfiltered materials.
   const snapshot = await collection.where("status", "==", "approved")
-    .orderBy("createdAt", "desc").limit(100).get();
+    .orderBy("createdAt", "desc").limit(100).select(...searchFields).get();
   const materials: IndexedMaterial[] = snapshot.docs.flatMap(doc => {
     const data = doc.data();
     if (clean(data.status, 40).toLowerCase() !== "approved") return [];
-    return [{ id: doc.id, data, createdAtMillis: timestampMillis(data.createdAt || data.createdAtIso) }];
+    // Store JSON-safe search metadata only, never storage credentials or uploader IDs.
+    const projected = Object.fromEntries(searchFields.filter(field => field !== "createdAt" && field !== "createdAtIso")
+      .map(field => [field, String(data[field] ?? "")]));
+    return [{ id: doc.id, data: projected, createdAtMillis: timestampMillis(data.createdAt || data.createdAtIso) }];
   });
-  cache = { expiresAt: Date.now() + 15 * 60 * 1000, materials };
   return materials;
+}
+const materialIndex = unstable_cache(
+  readMaterialIndex,
+  ["atlas-approved-material-search-v1", process.env.FIREBASE_PROJECT_ID || "", process.env.VERCEL_ENV || ""],
+  { tags: [MATERIAL_SEARCH_TAG], revalidate: 30 }
+);
+
+// A cached index is only a candidate list. A fresh, projected batch read
+// protects against deletion/rejection even during cache invalidation races.
+// Keep ranking and the original 100-candidate search scope unchanged.
+async function currentApprovedMatches(ranked: (IndexedMaterial & { score: number })[]) {
+  const db = firestore(), collection = db.collection("courseMaterials");
+  const matches: (IndexedMaterial & { score: number })[] = [];
+  for (let start = 0; start < ranked.length && matches.length < 20;) {
+    const batch = ranked.slice(start, start + (20 - matches.length));
+    start += batch.length;
+    const docs = await db.getAll(...batch.map(item => collection.doc(item.id)), { fieldMask: ["status"] });
+    const approved = new Set(docs.filter(doc => doc.exists && doc.get("status") === "approved").map(doc => doc.id));
+    matches.push(...batch.filter(item => approved.has(item.id)));
+  }
+  return matches;
 }
 export async function GET(request: NextRequest) {
   const query = clean(request.nextUrl.searchParams.get("q"), 100);
@@ -69,10 +94,10 @@ export async function GET(request: NextRequest) {
       message: "Too many material searches. Please try again shortly."
     });
     const indexed = await materialIndex();
-    const scored = indexed.map(item => ({ ...item, score: scoreMaterial(query, item.data) }))
+    const ranked = indexed.map(item => ({ ...item, score: scoreMaterial(query, item.data) }))
       .filter(item => item.score >= 0)
-      .sort((a,b) => b.score - a.score || b.createdAtMillis - a.createdAtMillis).slice(0, 20)
-      .map(item => ({
+      .sort((a,b) => b.score - a.score || b.createdAtMillis - a.createdAtMillis);
+    const scored = (await currentApprovedMatches(ranked)).map(item => ({
         id: item.id, title: clean(item.data.title || "Course material", 160),
         courseCode: clean(item.data.courseCode, 40).toUpperCase(),
         courseTitle: clean(item.data.courseTitle, 160),

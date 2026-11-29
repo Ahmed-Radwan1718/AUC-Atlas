@@ -546,6 +546,7 @@ async function handleDeleteReview(actor: any, body: any) {
     ]);
     tx.delete(reviewRef);
   });
+  require("../../professorRatingSummaries").invalidateProfessorRatingCache();
   await writeAuditLog(actor, {
     action: "delete_review",
     targetType: "review",
@@ -638,6 +639,8 @@ async function handleApproveMaterial(actor: any, body: any) {
     approvedByAdminUid: actor.uid,
     approvedByAdminEmail: actor.email
   }, { merge: true });
+  const { MATERIAL_SEARCH_TAG, invalidateSharedRead } = require("../../sharedReadCache");
+  invalidateSharedRead(MATERIAL_SEARCH_TAG);
   await require("../../materialDiscovery").refreshMaterialDiscovery(materialId, materialData.uploadGroupId);
 
   await writeAuditLog(actor, {
@@ -684,6 +687,8 @@ async function handleDeleteMaterial(actor: any, body: any) {
     deletedByAdminUid: actor.uid,
     adminDeletionReason: reason
   }, { merge: true });
+  const { MATERIAL_SEARCH_TAG, invalidateSharedRead } = require("../../sharedReadCache");
+  invalidateSharedRead(MATERIAL_SEARCH_TAG);
   await require("../../materialDiscovery").refreshMaterialDiscovery(materialId, materialData.uploadGroupId);
 
   await writeAuditLog(actor, {

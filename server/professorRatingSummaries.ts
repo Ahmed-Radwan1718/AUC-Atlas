@@ -1,5 +1,7 @@
 import { type DocumentData, type Transaction, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { firestore } from "./firebase";
+import { unstable_cache } from "next/cache";
+import { PROFESSOR_RATINGS_TAG, invalidateSharedRead } from "./sharedReadCache";
 
 // The entire rating summary fits in one small Firestore document for the
 // existing AUC professor catalog. Reads do not scale with review count.
@@ -55,7 +57,7 @@ export function withRatingChanges(snapshot: RatingSnapshot, changes: RatingChang
  * transact against the same document, so concurrent changes cannot be lost.
  * After initialization, homepage and directory reads cost one document each.
  */
-export async function getProfessorRatingSnapshot(): Promise<RatingSnapshot> {
+async function readProfessorRatingSnapshot(): Promise<RatingSnapshot> {
   const summaryRef=ref();
   const existing=await summaryRef.get();
   if (ready(existing.data())) return existing.data() as RatingSnapshot;
@@ -72,6 +74,18 @@ export async function getProfessorRatingSnapshot(): Promise<RatingSnapshot> {
     return built;
   },{maxAttempts:4});
 }
+
+// Next.js Data Cache is shared across requests/instances where supported.
+// Only this aggregate is cached; every caller must authorize independently.
+const cachedProfessorRatingSnapshot = unstable_cache(
+  readProfessorRatingSnapshot,
+  ["atlas-rating-snapshot-v1", process.env.FIREBASE_PROJECT_ID || "", process.env.VERCEL_ENV || ""],
+  { tags: [PROFESSOR_RATINGS_TAG], revalidate: 30 }
+);
+export async function getProfessorRatingSnapshot(): Promise<RatingSnapshot> {
+  return cachedProfessorRatingSnapshot();
+}
+export function invalidateProfessorRatingCache() { invalidateSharedRead(PROFESSOR_RATINGS_TAG); }
 
 // Must be called INSIDE the same transaction that changes the review docs,
 // after all reads and before any writes. If not seeded yet, mark it unready:

@@ -211,6 +211,7 @@ async function deleteQueryReviews(db: any, query: any) {
       await require("../../professorRatingSummaries").updateRatingSummaryInTransaction(tx,changes);
       for(const doc of docs) if(doc.exists) tx.delete(doc.ref);
     });
+    require("../../professorRatingSummaries").invalidateProfessorRatingCache();
   }
 }
 
@@ -240,6 +241,8 @@ async function deleteUserMaterials(db: any, uid: any) {
       db,
       snapshot.docs
     );
+    const { MATERIAL_SEARCH_TAG, invalidateSharedRead } = require("../../sharedReadCache");
+    invalidateSharedRead(MATERIAL_SEARCH_TAG);
   }
 }
 

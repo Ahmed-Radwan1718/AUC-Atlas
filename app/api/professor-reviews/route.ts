@@ -7,7 +7,7 @@ import {
   authorReviews, ownedReview, submitReview, serializeReview
 } from "../../../server/professorReviews";
 import { consumeRateLimit, requestIp, RateLimitError } from "../../../server/security";
-import { getProfessorRatingSnapshot, professorDirectorySummaries, updateRatingSummaryInTransaction } from "../../../server/professorRatingSummaries";
+import { getProfessorRatingSnapshot, professorDirectorySummaries, updateRatingSummaryInTransaction, invalidateProfessorRatingCache } from "../../../server/professorRatingSummaries";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -107,6 +107,7 @@ async function mutate(request:NextRequest,method:"POST"|"PATCH"|"DELETE"){
         await updateRatingSummaryInTransaction(tx,[{before,after:null}]);
         tx.delete(owned.ref);
       });
+      invalidateProfessorRatingCache();
       return NextResponse.json({success:true,reviews:await authorReviews(user.uid)});
     }
     const record=user.verifiedUserRecord;
@@ -134,6 +135,7 @@ async function mutate(request:NextRequest,method:"POST"|"PATCH"|"DELETE"){
           updatedAt:FieldValue.serverTimestamp(),updatedAtIso:timestamp
         });
       });
+      invalidateProfessorRatingCache();
       return NextResponse.json({success:true,review:serializeReview(await owned.ref.get()),
         reviews:await authorReviews(user.uid)});
     }
@@ -141,6 +143,7 @@ async function mutate(request:NextRequest,method:"POST"|"PATCH"|"DELETE"){
       ...fields,authorUid:user.uid,authorUserId:user.uid,...profile,
       createdAt:FieldValue.serverTimestamp(),createdAtIso:timestamp
     });
+    invalidateProfessorRatingCache();
     return NextResponse.json({success:true,review:serializeReview(await ref.get()),
       reviews:await professorReviews(String(fields.professorId))},{status:201});
   } catch(error) {
