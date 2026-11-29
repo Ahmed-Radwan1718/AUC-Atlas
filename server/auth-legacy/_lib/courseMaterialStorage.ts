@@ -9,15 +9,18 @@ const {
 async function deleteStoredCourseMaterial(material: any) {
   const data = material || {};
 
-  if (data.storageProvider === "imagekit") {
-    return deleteImageKitMaterial(
-      data.imagekitFileId || data.fileId,
-      data.storageKey
-    );
-  }
-
-  // Legacy Cloudinary materials remain accessible and removable.
-  return deleteCloudinaryMaterial(data.storageKey);
+  const { invalidateMaterialMetadata } = require("../../materialFiles");
+  invalidateMaterialMetadata(data);
+  try {
+    if (data.storageProvider === "imagekit") {
+      return await deleteImageKitMaterial(
+        data.imagekitFileId || data.fileId,
+        data.storageKey
+      );
+    }
+    // Legacy Cloudinary materials remain accessible and removable.
+    return await deleteCloudinaryMaterial(data.storageKey);
+  } finally { invalidateMaterialMetadata(data); }
 }
 
 async function deletePendingCourseMaterial(authorization: any) {

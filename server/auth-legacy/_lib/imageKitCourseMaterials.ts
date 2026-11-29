@@ -115,6 +115,7 @@ async function imageKitApi(path: any, options?: any) {
   try {
     response = await fetch(IMAGEKIT_API_BASE + path, {
       ...options,
+      cache: "no-store",
       headers: { ...imageKitHeaders(), ...(options && options.headers) }
     });
   } catch (error: any) {
@@ -220,7 +221,12 @@ async function deleteImageKitMaterial(fileId: any, expectedPath: any) {
 async function deletePendingImageKitMaterial(filePath: any) {
   const file = await findImageKitMaterialByPath(filePath);
   if (!file) return false;
-  return deleteImageKitMaterial(file.fileId, filePath);
+  // findImageKitMaterialByPath already fetched fresh details. Repeat the
+  // exact identity check before deleting, without another details request.
+  if (file.filePath !== cleanString(filePath, 100) || !isImageKitFileId(file.fileId))
+    throw imageKitError("ImageKit material identity mismatch.", 409);
+  await imageKitApi("/files/" + file.fileId, { method: "DELETE" });
+  return true;
 }
 
 function buildSignedImageKitMaterialUrl(filePath: any) {

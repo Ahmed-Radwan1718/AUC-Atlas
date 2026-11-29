@@ -353,3 +353,83 @@ test("material access reuses verified account without loading the profile; uploa
   assert.equal(h.authReads,0);
   assert.equal(h.profileReads,1);
 });
+
+
+test("storage metadata reuse is bounded, provider-specific, and never used for deletion", async () => {
+  const source = ts.transpileModule(
+    readFileSync(path.resolve(directory,"../server/materialFiles.ts"),"utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+  ).outputText;
+  const module = { exports: {} as Record<string, any> };
+  const key = "auc-atlas/materials/" + "a".repeat(36) + ".pdf";
+  const id = "b".repeat(24);
+  const asset = "c".repeat(32);
+  let now = 1000000, cloudReads = 0, imageReads = 0, deletes = 0;
+  let cloudMissing = false, imagePrivate = true, imagePath = "/" + key;
+  const env = {
+    IMAGEKIT_PUBLIC_KEY:"test-public", IMAGEKIT_PRIVATE_KEY:"test-private",
+    IMAGEKIT_URL_ENDPOINT:"https://ik.imagekit.io/test",
+    CLOUDINARY_CLOUD_NAME:"test", CLOUDINARY_API_KEY:"test-api", CLOUDINARY_API_SECRET:"test-secret"
+  };
+  vm.runInNewContext(source, {
+    module, exports: module.exports, require: (name: string) => require(name),
+    process: { env }, Buffer, URL, URLSearchParams, Date: { now: () => now },
+    fetch: async (url: string, options: any) => {
+      assert.equal(options.cache, "no-store");
+      if (options.method === "DELETE" || url.endsWith("/destroy")) {
+        deletes++;
+        return { ok: true, status: 200, json: async () => ({result:"ok"}) };
+      }
+      if (url.includes("api.imagekit.io")) {
+        imageReads++;
+        return { ok: true, status: 200, json: async () => ({fileId:id,filePath:imagePath,isPrivateFile:imagePrivate}) };
+      }
+      cloudReads++;
+      return { ok: !cloudMissing, status: cloudMissing ? 404 : 200,
+        json: async () => ({public_id:key,resource_type:"raw",type:"authenticated",asset_id:asset}) };
+    }
+  });
+  const api = module.exports;
+  const cloud = { storageProvider:"cloudinary",storageKey:key };
+  const image = { storageProvider:"imagekit",storageKey:"/"+key,imagekitFileId:id };
+  const first = await Promise.all([api.materialSource(cloud),api.materialSource(cloud)]);
+  assert.equal(cloudReads,1);
+  assert.equal(new URL(first[0].url).searchParams.get("asset_id"),asset);
+  now += 1000;
+  const next = await api.materialSource(cloud);
+  assert.equal(cloudReads,1);
+  assert.notEqual(first[0].url,next.url,"signatures must be freshly generated");
+  now += 60001;
+  await api.materialSource(cloud);
+  assert.equal(cloudReads,2);
+  api.invalidateMaterialMetadata(cloud);
+  await api.materialSource(cloud);
+  assert.equal(cloudReads,3);
+  cloudMissing = true;
+  await assert.rejects(api.deleteStoredCourseMaterial(cloud),{statusCode:404});
+  assert.equal(deletes,0);
+  assert.equal(cloudReads,4,"deletion must bypass cached metadata");
+  await assert.rejects(api.materialSource(cloud),{statusCode:404});
+  cloudMissing = false;
+  await api.materialSource(cloud);
+  assert.equal(cloudReads,6,"failed metadata reads are not cached");
+  await api.deleteStoredCourseMaterial(cloud);
+  assert.equal(deletes,1);
+  await api.materialSource(cloud);
+  assert.equal(cloudReads,8,"successful deletion clears metadata");
+  env.CLOUDINARY_API_SECRET = "rotated-secret";
+  await api.materialSource(cloud);
+  assert.equal(cloudReads,9,"credential changes must not reuse old mappings");
+
+  await Promise.all([api.materialSource(image),api.materialSource(image)]);
+  assert.equal(imageReads,1,"simultaneous ImageKit checks share a provider lookup");
+  await api.materialSource(image);
+  assert.equal(imageReads,2,"later ImageKit requests recheck provider identity");
+  imagePrivate = false;
+  await assert.rejects(api.materialSource(image),{statusCode:404});
+  imagePrivate = true;
+  imagePath = "/auc-atlas/materials/"+"d".repeat(36)+".pdf";
+  await assert.rejects(api.materialSource(image),{statusCode:404});
+  await assert.rejects(api.deleteStoredCourseMaterial(image),{statusCode:404});
+  assert.equal(deletes,1,"identity mismatch must prevent deletion");
+});
