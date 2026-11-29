@@ -8,7 +8,7 @@ export function cancelSharedHomepageReads() {
   pending.clear();
 }
 
-export function readSharedHomepageJson<T>(url: "/api/me" | "/api/academic-progress"): Promise<{ response: Response; data: T }> {
+export function readSharedHomepageJson<T>(url: "/api/me" | "/api/academic-progress" | "/api/homepage-academics"): Promise<{ response: Response; data: T }> {
   const existing = pending.get(url);
   if (existing) return existing.promise as Promise<{ response: Response; data: T }>;
   const controller = new AbortController();
@@ -30,3 +30,8 @@ export function readSharedHomepageJson<T>(url: "/api/me" | "/api/academic-progre
 
 export type HomepageAccount = { signedIn?: boolean; user?: { major?: string; enrollmentTerm?: string } };
 export type HomepageProgress = { degreeProgress?: { major?: string; completedKeys?: string[] } | null };
+
+export type HomepageAcademics = HomepageProgress & {
+  degreeProgressError?: boolean;
+  semesterPlan?: { semesters: { name: string; courses: string[] }[]; hasSavedPlan: boolean } | null;
+};

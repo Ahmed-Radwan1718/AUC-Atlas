@@ -62,7 +62,7 @@ test("degree progression preview uses saved major and credit totals on new homep
   assert.match(preview, /from "\.\/degreeProgressSummary"/);
   assert.match(preview, /readSharedHomepageJson<HomepageAccount>/);
   assert.match(preview, /"\/api\/me"/);
-  assert.match(preview, /"\/api\/academic-progress"/);
+  assert.match(preview, /"\/api\/homepage-academics"/);
   assert.match(preview, /saved\.data\.degreeProgress\?\.major === major/);
   assert.match(preview, /calculateDegreeProgress\(plan\.groups, completedKeys\)/);
   assert.match(preview, /role="progressbar"/);
@@ -474,7 +474,7 @@ test("homepage shares in-flight account and academic reads without retaining set
   assert.equal(a, b);
   await Promise.all([a,b]);
   assert.equal(calls, 1);
-  await Promise.all([readSharedHomepageJson("/api/academic-progress"),readSharedHomepageJson("/api/academic-progress")]);
+  await Promise.all([readSharedHomepageJson("/api/homepage-academics"),readSharedHomepageJson("/api/homepage-academics")]);
   assert.equal(calls, 2);
   await readSharedHomepageJson("/api/me");
   assert.equal(calls, 3);
@@ -482,4 +482,87 @@ test("homepage shares in-flight account and academic reads without retaining set
   cancelSharedHomepageReads();
   await assert.rejects(cancelled, /cancelled/);
   assert.equal(calls, 4);
+});
+
+
+test("homepage academic reads share one protected endpoint and keep standalone writes", () => {
+  const preview = read("app/homepagenew/DegreeProgressPreview.tsx");
+  const planner = read("app/homepagenew/SemesterPlanner.tsx");
+  for (const source of [preview, planner]) {
+    assert.match(source, /readSharedHomepageJson<HomepageAcademics>\("\/api\/homepage-academics"\)/);
+    assert.doesNotMatch(source, /readSharedHomepageJson<HomepageProgress>/);
+  }
+  assert.match(planner, /fetch\("\/api\/semester-plan", \{\s*method: "POST"/);
+  assert.match(read("app/api/semester-plan/route.ts"), /import \{ cleanPlan \}/);
+});
+
+test("homepage academics verifies the session once, reads only its owner's two documents and isolates failed reads", async () => {
+  const source = ts.transpileModule(read("app/api/homepage-academics/route.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  const module = { exports: {} as Record<string, any> };
+  let sessionChecks = 0;
+  let signedIn = false;
+  let degreeFails = false;
+  let planFails = false;
+  let plan: unknown = [];
+  const reads: string[] = [];
+  vm.runInNewContext(source, {
+    module, exports: module.exports,
+    require(id: string) {
+      if (id === "next/server") return { NextResponse: {
+        json: (body: unknown, options: any) => ({ body, status: options.status || 200, headers: options.headers })
+      } };
+      if (id === "../../../server/session") return {
+        optionalSessionUser: async () => { sessionChecks++; return signedIn ? { uid: "student" } : null; }
+      };
+      if (id === "../../../server/semesterPlan") return { cleanPlan: (value: unknown) => Array.isArray(value) ? value : null };
+      if (id === "../../../server/firebase") return { firestore: () => ({
+        collection(name: string) {
+          assert.equal(name, "users");
+          return { doc(uid: string) {
+            assert.equal(uid, "student");
+            return { collection(name: string) {
+              assert.equal(name, "savedTools");
+              return { doc(name: string) {
+                assert.ok(["degree-progress", "semester-plan"].includes(name));
+                return { get: async () => {
+                  reads.push(name);
+                  if (name === "degree-progress" && degreeFails || name === "semester-plan" && planFails) throw Error("read failed");
+                  return { exists: true, data: () => name === "degree-progress"
+                    ? { major: "Mechanical Engineering", completedKeys: ["0-1"] }
+                    : { semesters: plan } };
+                } };
+              } };
+            } };
+          } };
+        }
+      }) };
+      throw Error("Unexpected import " + id);
+    }
+  });
+  const get = module.exports.GET;
+  const guest = await get({});
+  assert.equal(guest.status, 401);
+  assert.equal(reads.length, 0);
+  assert.equal(guest.headers["Cache-Control"], "private, no-store, max-age=0");
+  signedIn = true;
+  const saved = await get({});
+  assert.equal(sessionChecks, 2);
+  assert.deepEqual(reads, ["degree-progress", "semester-plan"]);
+  assert.equal(saved.body.degreeProgress.major, "Mechanical Engineering");
+  assert.equal(saved.body.semesterPlan.hasSavedPlan, true);
+  assert.equal(saved.body.semesterPlan.semesters.length, 0);
+  plan = undefined;
+  assert.equal((await get({})).body.semesterPlan.hasSavedPlan, false);
+  degreeFails = true;
+  const partial = await get({});
+  assert.equal(partial.body.degreeProgressError, true);
+  assert.ok(partial.body.semesterPlan);
+  degreeFails = false;
+  planFails = true;
+  const otherPartial = await get({});
+  assert.equal(otherPartial.body.semesterPlan, null);
+  assert.equal(otherPartial.body.degreeProgressError, false);
+  assert.equal(sessionChecks, 5);
 });
