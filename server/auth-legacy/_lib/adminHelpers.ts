@@ -52,7 +52,7 @@ function userRecordHasAdminClaim(userRecord: any) {
   );
 }
 
-async function isAdminUid(uid: any) {
+async function isAdminUid(uid: any, verifiedRecord?: any) {
   const safeUid = String(uid || "").trim();
 
   if (!safeUid) {
@@ -64,8 +64,9 @@ async function isAdminUid(uid: any) {
   }
 
   try {
-    const userRecord =
-      await admin.auth().getUser(safeUid);
+    const userRecord = verifiedRecord?.uid === safeUid
+      ? verifiedRecord
+      : await admin.auth().getUser(safeUid);
 
     return userRecordHasAdminClaim(
       userRecord

@@ -185,6 +185,26 @@ async function revokeStoredSessions(uid: any, reason: any) {
   await batch.commit();
 }
 
+// Read only fields the dashboard serializers use. Field masks reduce
+// Firestore response bytes without changing document counts or search results.
+const dashboardProfileFields = [
+  "email", "fullName", "displayName", "photoURL", "major", "aucId", "aucIdLookupKey",
+  "moderation.reason", "moderation.updatedAt", "moderation.updatedAtIso"
+];
+const dashboardReviewFields = [
+  "professorId", "professorName", "courseCode", "courseTaken", "semesterTaken",
+  "rating", "studentNote", "authorUid", "authorUserId", "authorName", "createdAt", "createdAtIso"
+];
+const dashboardMaterialFields = [
+  "courseCode", "courseTitle", "professor", "semester", "materialType", "type", "category",
+  "title", "fileName", "fileId", "storageKey", "status", "uploaderUid",
+  "uploaderDisplayName", "createdAt", "createdAtIso"
+];
+const dashboardReportFields = [
+  "targetType", "targetId", "targetKey", "targetLabel", "targetOwnerUid", "reason",
+  "reporterUid", "reporterEmail", "status", "createdAt", "createdAtIso", "targetSnapshot"
+];
+
 async function listAllUsers(actor: any) {
   const userRecords: any[] = [];
   let pageToken: string | undefined;
@@ -212,21 +232,19 @@ async function listAllUsers(actor: any) {
   const db = admin.firestore();
   const users: any[] = [];
 
-  for (
-    let index = 0;
-    index < userRecords.length;
-    index += 25
-  ) {
-    const userBatch = await Promise.all(
-      userRecords
-        .slice(index, index + 25)
-        .map(async function (userRecord: any) {
-          const userRef = db
-            .collection("users")
-            .doc(userRecord.uid);
-          const userDoc =
-            await userRef.get();
-          const userData = userDoc.exists
+  // One batchGet per 100 accounts instead of one separate profile RPC
+  // per account. Match snapshots by ID rather than relying on result order.
+  const profileCollection = db.collection("users");
+  for (let index = 0; index < userRecords.length; index += 100) {
+    const batch = userRecords.slice(index, index + 100);
+    const snapshots = await db.getAll(
+      ...batch.map((record: any) => profileCollection.doc(record.uid)),
+      { fieldMask: dashboardProfileFields }
+    );
+    const byUid = new Map<string, any>(snapshots.map((doc: any) => [doc.id, doc]));
+    const userBatch = batch.map(function (userRecord: any) {
+          const userDoc = byUid.get(userRecord.uid);
+          const userData = userDoc?.exists
             ? userDoc.data() || {}
             : {};
           const moderation =
@@ -298,8 +316,7 @@ async function listAllUsers(actor: any) {
                   ).toISOString()
                 : ""
           };
-        })
-    );
+        });
 
     users.push.apply(users, userBatch);
   }
@@ -345,7 +362,7 @@ async function getDashboardData(actor: any, section: string) {
 
   if (section === "reports") {
     const snapshot = await db.collection("contentReports")
-      .where("status", "==", "open").limit(25).get();
+      .where("status", "==", "open").limit(25).select(...dashboardReportFields).get();
     const reports = snapshot.docs.map(serializeReport);
     reports.sort((a: any, b: any) =>
       getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
@@ -353,7 +370,7 @@ async function getDashboardData(actor: any, section: string) {
   }
 
   if (section === "reviews") {
-    const snapshot = await db.collection("professorReviews").get();
+    const snapshot = await db.collection("professorReviews").select(...dashboardReviewFields).get();
     const reviews = snapshot.docs.map(serializeReview);
     reviews.sort((a: any, b: any) =>
       getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
@@ -361,7 +378,7 @@ async function getDashboardData(actor: any, section: string) {
   }
 
   if (section === "materials") {
-    const snapshot = await db.collection("courseMaterials").get();
+    const snapshot = await db.collection("courseMaterials").select(...dashboardMaterialFields).get();
     const materials = snapshot.docs.map(serializeMaterial)
       .filter((material: any) => material.status !== "rejected");
     materials.sort((a: any, b: any) =>
@@ -391,16 +408,16 @@ async function lookupUser(uid: any) {
     throw error;
   }
 
-  const userDoc = await admin.firestore().collection("users").doc(safeUid).get();
+  const db = admin.firestore();
+  const userRef = db.collection("users").doc(safeUid);
+  const [userDoc, sessionsCount] = await Promise.all([
+    userRef.get(),
+    userRef.collection("sessions").count().get()
+  ]);
   const userData = userDoc.exists ? userDoc.data() || {} : {};
   const moderation = userData.moderation && typeof userData.moderation === "object"
     ? userData.moderation
     : {};
-  const sessionsSnapshot = await admin.firestore()
-    .collection("users")
-    .doc(safeUid)
-    .collection("sessions")
-    .get();
 
   return {
     uid: userRecord.uid,
@@ -409,8 +426,8 @@ async function lookupUser(uid: any) {
     photoURL: userData.photoURL || userRecord.photoURL || "",
     disabled: Boolean(userRecord.disabled),
     emailVerified: Boolean(userRecord.emailVerified),
-    isAdmin: await isAdminUid(safeUid),
-    activeSessionRecords: sessionsSnapshot.size,
+    isAdmin: await isAdminUid(safeUid, userRecord),
+    activeSessionRecords: Number(sessionsCount.data().count || 0),
     banReason: moderation.reason || "",
     banUpdatedAt: getTimestampIso(moderation.updatedAt),
     createdAt: userRecord.metadata && userRecord.metadata.creationTime
