@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { DEGREE_REQUIREMENTS } from "../../data/degree-requirements";
-import { readSharedHomepageJson, type HomepageAccount, type HomepageProgress } from "../../lib/sharedHomepageReads";
+import { readSharedHomepageJson, type HomepageAccount, type HomepageAcademics } from "../../lib/sharedHomepageReads";
 import {
   calculateDegreeProgress,
   formatDegreeCredits,
@@ -48,13 +48,13 @@ export default function DegreeProgressPreview() {
           return;
         }
 
-        const saved = await readSharedHomepageJson<HomepageProgress>("/api/academic-progress");
+        const saved = await readSharedHomepageJson<HomepageAcademics>("/api/homepage-academics");
         if (controller.signal.aborted) return;
         if (saved.response.status === 401) {
           setView({ status: "signed-out" });
           return;
         }
-        if (!saved.response.ok) throw new Error("Saved progress unavailable.");
+        if (!saved.response.ok || saved.data.degreeProgressError) throw new Error("Saved progress unavailable.");
 
         const completedKeys = saved.data.degreeProgress?.major === major &&
           Array.isArray(saved.data.degreeProgress.completedKeys)

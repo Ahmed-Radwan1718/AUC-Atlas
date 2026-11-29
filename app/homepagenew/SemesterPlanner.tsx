@@ -7,7 +7,7 @@ import { courses } from "../../data/courses";
 import { useSearchResultMotion } from "../../lib/useSearchResultMotion";
 import { DEGREE_REQUIREMENTS } from "../../data/degree-requirements";
 import type { DegreeRequirementGroup } from "./degreeProgressSummary";
-import { readSharedHomepageJson, type HomepageAccount, type HomepageProgress } from "../../lib/sharedHomepageReads";
+import { readSharedHomepageJson, type HomepageAccount, type HomepageAcademics } from "../../lib/sharedHomepageReads";
 
 type Semester = { name: string; courses: string[] };
 type AccountState = "loading" | "signed-in" | "guest" | "error";
@@ -126,37 +126,33 @@ export default function SemesterPlanner() {
     let live = true;
     async function load() {
       try {
-        // Start the shared account/progress chain alongside the plan read so
-        // DegreeProgressPreview can join the very same in-flight requests.
-        const academic = readSharedHomepageJson<HomepageAccount>("/api/me").then(async me => {
-          if (!me.response.ok || !me.data.signedIn || !me.data.user) return null;
-          const progress = await readSharedHomepageJson<HomepageProgress>("/api/academic-progress");
-          return progress.response.ok ? { me: me.data, progress: progress.data } : null;
-        }).catch(() => null);
-        const response = await fetch("/api/semester-plan", {
-          credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }
-        });
+        // Both homepage widgets join the same account read, then the same
+        // protected academic read. Guests need neither academic document.
+        const me = await readSharedHomepageJson<HomepageAccount>("/api/me");
         if (!live) return;
-        if (response.status === 401) {
+        if (me.response.status === 401 || (me.response.ok && !me.data.signedIn)) {
           setAccount("guest");
           return;
         }
-        if (!response.ok) throw new Error("Could not load saved semesters.");
-        const saved = await response.json() as { semesters?: Semester[]; hasSavedPlan?: boolean };
+        if (!me.response.ok || !me.data.user) throw new Error("Account unavailable.");
+        const academic = await readSharedHomepageJson<HomepageAcademics>("/api/homepage-academics");
         if (!live) return;
+        if (academic.response.status === 401) {
+          setAccount("guest");
+          return;
+        }
+        const saved = academic.data.semesterPlan;
+        if (!academic.response.ok || !saved) throw new Error("Could not load saved semesters.");
         if (Array.isArray(saved.semesters) && (saved.hasSavedPlan || saved.semesters.length)) {
           setSemesters(saved.semesters);
           setActive(saved.semesters[0]?.name || "");
         }
-        const shared = await academic;
-        if (!live) return;
-        if (shared) {
-          const { me, progress } = shared;
-          const selectedMajor = String(me.user?.major || "").trim();
+        if (!academic.data.degreeProgressError) {
+          const selectedMajor = String(me.data.user.major || "").trim();
           setMajor(selectedMajor);
-          setCompletedKeys(progress.degreeProgress?.major === selectedMajor &&
-            Array.isArray(progress.degreeProgress?.completedKeys)
-              ? progress.degreeProgress.completedKeys : []);
+          setCompletedKeys(academic.data.degreeProgress?.major === selectedMajor &&
+            Array.isArray(academic.data.degreeProgress?.completedKeys)
+              ? academic.data.degreeProgress.completedKeys : []);
         }
         setAccount("signed-in");
       } catch {
