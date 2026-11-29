@@ -433,3 +433,102 @@ test("storage metadata reuse is bounded, provider-specific, and never used for d
   await assert.rejects(api.deleteStoredCourseMaterial(image),{statusCode:404});
   assert.equal(deletes,1,"identity mismatch must prevent deletion");
 });
+
+
+test("inline material delivery forwards valid ranges, preserves access controls and falls back to full previews", async () => {
+  const source = ts.transpileModule(
+    readFileSync(path.resolve(directory,"../app/api/course-material-download/route.ts"),"utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }
+  ).outputText;
+  const module = { exports: {} as Record<string, any> };
+  const controller = new AbortController();
+  const payload = new Uint8Array(100).map((_,i)=>i);
+  let signedIn = true, rejected = false, checks = 0, sources = 0;
+  let mode = "range", limit = 1000;
+  let fileName = "lecture.pdf";
+  const requests: (string|undefined)[] = [];
+  class NextResponse extends Response {
+    static json(value: unknown, options?: ResponseInit) { return new NextResponse(JSON.stringify(value),options); }
+    static redirect(url: string, status: number) { return new NextResponse(null,{status,headers:{Location:url}}); }
+  }
+  vm.runInNewContext(source,{
+    module,exports:module.exports,Headers,URL,TransformStream,ReadableStream,Date,
+    fetch: async (_url: string, options: any) => {
+      assert.equal(options.signal, controller.signal);
+      assert.equal(options.cache,"no-store");
+      assert.equal(options.headers["Accept-Encoding"],"identity");
+      const range = options.headers.Range;
+      requests.push(range);
+      if(mode==="oversized") return new Response(payload.slice(0,10),{status:206,headers:{"Content-Range":"bytes 0-9/2000","Content-Length":"10"}});
+      if(mode==="unbounded") return new Response(payload);
+      if(mode==="unsatisfiable" && range) return new Response(null,{status:416,headers:{"Content-Range":"bytes */100"}});
+      if(mode==="bad-range" && range) return new Response(payload.slice(0,10),{status:206,headers:{"Content-Range":"bytes 50-59/100"}});
+      if(mode==="range" && range==="bytes=10-19") return new Response(payload.slice(10,20),{status:206,headers:{"Content-Range":"bytes 10-19/100","Content-Length":"10"}});
+      return new Response(payload,{headers:{"Content-Length":"100","Accept-Ranges":"bytes"}});
+    },
+    require(id: string) {
+      if(id==="next/server")return {NextResponse};
+      if(id.endsWith("/firebase"))return {firestore:()=>({collection:()=>({doc:()=>({get:async()=>({exists:true,data:()=>({fileName,status:rejected?"rejected":"approved"})})})})})};
+      if(id.endsWith("/session"))return {optionalSessionUser:async()=>signedIn?{uid:"student"}:null};
+      if(id.endsWith("/materialUpload"))return {verifiedMaterialUser:async()=>{checks++;},MaterialUploadError:class extends Error{}};
+      if(id.endsWith("/security"))return {consumeRateLimit:async()=>{},RateLimitError:class extends Error{}};
+      if(id.endsWith("/materialFiles"))return {
+        materialSource:async()=>{sources++;return {url:"https://ik.imagekit.io/test/file",provider:"imagekit"};},
+        MaterialFileError:class extends Error{},allowedMime:{pdf:"application/pdf"},maxMaterialBytes:()=>limit,safeFileName:(v:string)=>v
+      };
+      throw Error("Unexpected import "+id);
+    }
+  });
+  function get(range?:string,disposition="inline",extraHeaders:Record<string,string>={}) {
+    const headers = new Headers(extraHeaders);
+    if(range)headers.set("Range",range);
+    return module.exports.GET({headers,signal:controller.signal,nextUrl:{searchParams:new URLSearchParams({id:"material-1",disposition})}});
+  }
+  signedIn=false;
+  assert.equal((await get("bytes=10-19")).status,401);
+  signedIn=true;rejected=true;
+  assert.equal((await get("bytes=10-19")).status,404);
+  assert.equal(sources,0);
+  assert.equal(requests.length,0);
+  rejected=false;
+  const part=await get("bytes=10-19");
+  assert.equal(part.status,206);
+  assert.equal(part.headers.get("content-range"),"bytes 10-19/100");
+  assert.equal(part.headers.get("content-length"),"10");
+  assert.equal(part.headers.get("content-type"),"application/pdf");
+  assert.match(part.headers.get("cache-control"),/no-store/);
+  assert.deepEqual(new Uint8Array(await part.arrayBuffer()),payload.slice(10,20));
+  mode="bad-range";
+  const full=await get("bytes=10-19");
+  assert.equal(full.status,200);
+  assert.deepEqual(requests.slice(-2),["bytes=10-19",undefined]);
+  assert.equal((await full.arrayBuffer()).byteLength,100);
+  mode="range";
+  const conditional=await get("bytes=10-19","inline",{"If-Range":"old-validator"});
+  assert.equal(conditional.status,200);
+  assert.equal(requests.at(-1),undefined);
+  await conditional.arrayBuffer();
+  const multiple=await get("bytes=0-1,4-5");
+  assert.equal(multiple.status,200);
+  assert.equal(requests.at(-1),undefined);
+  await multiple.arrayBuffer();
+  mode="unsatisfiable";
+  const unavailable=await get("bytes=200-");
+  assert.equal(unavailable.status,416);
+  assert.equal(unavailable.headers.get("content-range"),"bytes */100");
+  mode="oversized";
+  assert.equal((await get("bytes=0-9")).status,413);
+  mode="unbounded";limit=50;
+  const tooLarge=await get();
+  await assert.rejects(tooLarge.arrayBuffer(),/preview limit/);
+  const before=requests.length;
+  const download=await get(undefined,"");
+  assert.equal(download.status,302);
+  assert.match(download.headers.get("location"),/ik-attachment=true/);
+  fileName="lecture.docx";
+  const office=await get(undefined,"office-url");
+  assert.equal(office.status,200);
+  assert.equal((await office.json()).url,"https://ik.imagekit.io/test/file");
+  assert.equal(requests.length,before,"downloads and Office previews must not proxy bytes");
+  assert.ok(checks>0);
+});
