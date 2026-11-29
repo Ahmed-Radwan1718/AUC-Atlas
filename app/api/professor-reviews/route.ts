@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { firestore } from "../../../server/firebase";
 import { optionalSessionUser } from "../../../server/session";
-import { firebaseAuth } from "../../../server/firebase";
 import { FieldValue } from "firebase-admin/firestore";
 import {
   ReviewError, buildFields, validateFields, authorProfile, professorReviews, courseReviews,
@@ -110,13 +109,13 @@ async function mutate(request:NextRequest,method:"POST"|"PATCH"|"DELETE"){
       });
       return NextResponse.json({success:true,reviews:await authorReviews(user.uid)});
     }
-    const record=await firebaseAuth().getUser(user.uid);
+    const record=user.verifiedUserRecord;
     if(!record.emailVerified)throw new ReviewError("Please verify your email address before submitting a professor review.",403);
     const owned=method==="PATCH"?(reviewId?await ownedReview(reviewId,user.uid):null):null;
     if(method==="PATCH"&&!owned)throw new ReviewError("Review not found.",400);
     const fields=buildFields(body,owned?.data||{});
     validateFields(fields);
-    const profile=await authorProfile(user);
+    const profile=await authorProfile(user,record);
     const timestamp=new Date().toISOString();
     if(method==="PATCH"&&owned){
       await firestore().runTransaction(async tx=>{

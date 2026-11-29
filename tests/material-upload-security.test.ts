@@ -41,6 +41,7 @@ function harness(seed: {
     collection("materialUploadAuthorizations").set("pending-"+index,{uploaderUid:"student",...data});
 
   let limiterCount = 0;
+  let authReads = 0, profileReads = 0;
   const rateLimits: Array<Record<string,unknown>> = [];
   const uploaded: Record<string,any> = {};
   const fieldValue = {serverTimestamp:()=>new Date()};
@@ -52,6 +53,7 @@ function harness(seed: {
           return {
             kind:"doc",name,id,
             async get() {
+              if(name === "users") profileReads++;
               const data=collection(name).get(id);
               return {id,exists:Boolean(data),data:()=>data?{...data}:undefined};
             }
@@ -124,7 +126,7 @@ function harness(seed: {
       if(id==="firebase-admin/firestore")return {FieldValue:fieldValue,Timestamp:MockTimestamp};
       if(id==="./firebase")return {
         firestore:()=>db,
-        firebaseAuth:()=>({async getUser(){return {email:user.email,emailVerified:true};}})
+        firebaseAuth:()=>({async getUser(){authReads++;return {uid:user.uid,email:user.email,emailVerified:true};}})
       };
       if(id==="./materialFiles")return {
         allowedMime:{pdf:"application/pdf"},maxMaterialBytes:()=>maxSize,
@@ -136,12 +138,14 @@ function harness(seed: {
     }
   },{filename:"materialUpload.ts"});
   const api=module.exports as {
-    authorizeMaterial:(user:any,body:any)=>Promise<any>;
+    verifiedMaterialUser:(user:any,options?:any)=>Promise<any>;
+    authorizeMaterial:(user:any,body:any,record?:any)=>Promise<any>;
     cancelMaterial:(user:any,body:any)=>Promise<any>;
     registerMaterial:(user:any,body:any)=>Promise<any>;
   };
   return {
     ...api,user,collections,collection,rateLimits,uploaded,
+    get authReads(){return authReads;},get profileReads(){return profileReads;},
     authorize:(size?:number)=>api.authorizeMaterial(user,request(size))
   };
 }
@@ -334,4 +338,18 @@ test("client only sends signed V2 parameters and no V1 signature fields",()=>{
   assert.doesNotMatch(client,/formData.append\(\s*"signature"/);
   assert.doesNotMatch(client,/formData.append\(\s*"expire"/);
   assert.match(client,/Object.keys\(uploadParameters\)/);
+});
+
+
+test("material access reuses verified account without loading the profile; uploads still load it", async () => {
+  const h = harness();
+  const record = {uid:h.user.uid,email:h.user.email,emailVerified:true};
+  await h.verifiedMaterialUser(h.user,{record,includeProfile:false});
+  assert.equal(h.authReads,0);
+  assert.equal(h.profileReads,0);
+  await assert.rejects(h.verifiedMaterialUser(h.user,{record:{...record,emailVerified:false},includeProfile:false}), /verify your AUC email/i);
+  assert.equal(h.profileReads,0);
+  await h.authorizeMaterial(h.user,request(),record);
+  assert.equal(h.authReads,0);
+  assert.equal(h.profileReads,1);
 });

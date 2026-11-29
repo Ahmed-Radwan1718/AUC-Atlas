@@ -1,5 +1,5 @@
 import { FieldValue, Timestamp, type DocumentSnapshot, type QueryDocumentSnapshot } from "firebase-admin/firestore";
-import type { DecodedIdToken } from "firebase-admin/auth";
+import type { DecodedIdToken, UserRecord } from "firebase-admin/auth";
 import { firebaseAuth, firestore } from "./firebase";
 import { updateRatingSummaryInTransaction } from "./professorRatingSummaries";
 
@@ -89,8 +89,8 @@ export function validateFields(value: ReviewData) {
     throw new ReviewError("Please choose a star rating.",400);
   if(value.recommendation!=="Yes"&&value.recommendation!=="No")throw new ReviewError("Please choose Yes or No for the recommendation.",400);
 }
-export async function authorProfile(user:DecodedIdToken) {
-  const record=await firebaseAuth().getUser(user.uid);
+export async function authorProfile(user:DecodedIdToken,verifiedRecord?:UserRecord) {
+  const record=verifiedRecord ?? await firebaseAuth().getUser(user.uid);
   const snapshot=await firestore().collection("users").doc(user.uid).get();
   const d=snapshot.data()||{};
   const email=record.email||d.email||user.email||"";

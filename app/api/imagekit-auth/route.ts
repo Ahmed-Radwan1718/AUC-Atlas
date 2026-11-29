@@ -13,7 +13,7 @@ export async function GET(request:NextRequest){
   const user=await optionalSessionUser(request);
   if(!user)return NextResponse.json({error:"Sign in to upload course materials."},{status:401,headers});
   try{
-    await verifiedMaterialUser(user);
+    await verifiedMaterialUser(user, { record: user.verifiedUserRecord, includeProfile: false });
     return NextResponse.json({limits:materialUploadLimitsForUid(user.uid)},{headers});
   }catch(error){
     return NextResponse.json({error:error instanceof Error?error.message:"Could not load upload limits."},
@@ -29,10 +29,10 @@ export async function POST(request:NextRequest){
     const body=await request.json().catch(()=>({})) as Record<string,unknown>;
     const action=String(body.action||"").trim().toLowerCase();
     if(action==="cancel"){
-      await verifiedMaterialUser(user);
+      await verifiedMaterialUser(user, { record: user.verifiedUserRecord, includeProfile: false });
       return NextResponse.json(await cancelMaterial(user,body),{headers});
     }
-    return NextResponse.json(await authorizeMaterial(user,body),{headers});
+    return NextResponse.json(await authorizeMaterial(user,body,user.verifiedUserRecord),{headers});
   }catch(error){
     const status=error instanceof MaterialUploadError?error.statusCode:error instanceof RateLimitError?429:500;
     return NextResponse.json({error:error instanceof Error?error.message:"Could not prepare upload."},{status,headers:{...headers,...(error instanceof RateLimitError?{"Retry-After":String(error.retryAfterSeconds)}:{})}});

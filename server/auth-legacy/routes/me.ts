@@ -197,7 +197,7 @@ export default async function handler(req: LegacyRequest, res: LegacyReply) {
 
       const aucIdLookupKey = getAucIdLookupKey(aucId);
       const aucIdReservations = db.collection("accountAucIds");
-      const existingUserRecord = await admin.auth().getUser(decodedUser.uid);
+      const existingUserRecord = decodedUser.verifiedUserRecord ?? await admin.auth().getUser(decodedUser.uid);
       let displayNameChanged = false;
       let aucIdChanged = false;
 
@@ -328,7 +328,7 @@ export default async function handler(req: LegacyRequest, res: LegacyReply) {
       checkRevoked: true
     });
 
-    const userRecord = await admin.auth().getUser(decodedUser.uid);
+    const userRecord = decodedUser.verifiedUserRecord ?? await admin.auth().getUser(decodedUser.uid);
     const userDoc = await admin.firestore().collection("users").doc(decodedUser.uid).get();
     const userData = userDoc.exists ? userDoc.data() || {} : {};
 

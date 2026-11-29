@@ -157,7 +157,7 @@ async function getOptionalAccountContext(req: any) {
     .doc(decodedUser.uid);
 
   const results = await Promise.all([
-    admin.auth().getUser(decodedUser.uid),
+    decodedUser.verifiedUserRecord ?? admin.auth().getUser(decodedUser.uid),
     userRef.get()
   ]);
 
@@ -256,7 +256,7 @@ async function handleConnect(req: any, res: any) {
     .doc(sessionUser.uid);
 
   const results = await Promise.all([
-    admin.auth().getUser(sessionUser.uid),
+    sessionUser.verifiedUserRecord ?? admin.auth().getUser(sessionUser.uid),
     userRef.get()
   ]);
 

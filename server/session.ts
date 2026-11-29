@@ -1,4 +1,4 @@
-import type { DecodedIdToken } from "firebase-admin/auth";
+import type { DecodedIdToken, UserRecord } from "firebase-admin/auth";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { firebaseAuth, firestore } from "./firebase";
 import { sessionHash } from "./security";
@@ -22,8 +22,12 @@ function isAllowedAucEmail(value: unknown): boolean {
   return at > 0 && at === email.lastIndexOf("@") && email.slice(at + 1) === "aucegypt.edu";
 }
 
+// The authoritative record belongs to this successful verification only.
+// Non-enumerable so it cannot leak through token spreads or JSON responses.
+export type VerifiedSessionUser = DecodedIdToken & { readonly verifiedUserRecord: UserRecord };
+
 /** Verify original two-cookie session scheme, revocation, user status and AUC-domain email. */
-export async function optionalSessionUser(request: { cookies: { get(name: string): { value: string } | undefined } }): Promise<DecodedIdToken | null> {
+export async function optionalSessionUser(request: { cookies: { get(name: string): { value: string } | undefined } }): Promise<VerifiedSessionUser | null> {
   try {
     const tokenCookie = request.cookies.get(sessionCookieName)?.value || "";
     const sessionId = request.cookies.get(sessionIdCookieName)?.value || "";
@@ -50,7 +54,9 @@ export async function optionalSessionUser(request: { cookies: { get(name: string
     if (!lastSeen || Date.now() - lastSeen > touchCooldown) {
       await ref.set({ lastSeenAt: FieldValue.serverTimestamp() }, { merge: true });
     }
-    return decoded;
+    return Object.defineProperty({ ...decoded }, "verifiedUserRecord", {
+      value: user, enumerable: false, writable: false, configurable: false
+    }) as VerifiedSessionUser;
   } catch {
     return null;
   }

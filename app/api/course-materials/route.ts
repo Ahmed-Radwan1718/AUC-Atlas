@@ -17,7 +17,7 @@ export async function GET(request:NextRequest){
   const user=await optionalSessionUser(request);
   if(!user)return NextResponse.json({error:"not-signed-in"},{status:401,headers});
   try{
-    await verifiedMaterialUser(user);
+    await verifiedMaterialUser(user, { record: user.verifiedUserRecord, includeProfile: false });
     const query=request.nextUrl.searchParams;
     if(query.get("mine")==="true")return NextResponse.json({materials:await userMaterials(user.uid)},{headers});
     if(query.get("random")==="true"){
@@ -47,14 +47,14 @@ async function mutate(request:NextRequest,method:"POST"|"PATCH"|"DELETE"){
   const user=await optionalSessionUser(request);
   if(!user)return NextResponse.json({error:"Sign in to manage course materials."},{status:401,headers});
   try{
-    await verifiedMaterialUser(user);
+    await verifiedMaterialUser(user, { record: user.verifiedUserRecord, includeProfile: false });
     if(method!=="POST")await consumeRateLimit({
       scope:"course-material-mutation-user",identifier:user.uid,maxAttempts:30,windowMs:60*60*1000,
       message:"Too many course-material changes. Please try again later."
     });
     const body=await request.json().catch(()=>({})) as Record<string,unknown>;
     if(method==="POST"){
-      const result=await registerMaterial(user,body);
+      const result=await registerMaterial(user,body,user.verifiedUserRecord);
       await refreshMaterialDiscovery(result.material.id,result.material.uploadGroupId);
       return NextResponse.json(result,{status:result.alreadySaved?200:201,headers});
     }

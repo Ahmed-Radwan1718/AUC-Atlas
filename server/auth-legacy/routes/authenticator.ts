@@ -119,7 +119,7 @@ async function handleSetup(res: any, decodedUser: any) {
     return res.status(409).json({ error: "Authenticator app is already enabled." });
   }
 
-  const userRecord = await admin.auth().getUser(decodedUser.uid);
+  const userRecord = decodedUser.verifiedUserRecord ?? await admin.auth().getUser(decodedUser.uid);
   const email = userRecord.email || decodedUser.email || state.userData.email || "";
 
   if (!email) {
@@ -394,7 +394,7 @@ async function handleEmailTwoFactor(req: any, res: any, decodedUser: any, enable
   }
 
   if (enabled) {
-    const userRecord = await admin.auth().getUser(decodedUser.uid);
+    const userRecord = decodedUser.verifiedUserRecord ?? await admin.auth().getUser(decodedUser.uid);
     const email = String(
       userRecord.email ||
       decodedUser.email ||

@@ -27,7 +27,7 @@ test("map is dynamically gated on the server before rendering", () => {
   assert.ok(page.includes('dynamic = "force-dynamic"'));
   assert.ok(page.includes("await optionalSessionUser({ cookies: await cookies() })"));
   assert.ok(page.includes('if (!session) redirect("/")'));
-  assert.ok(page.includes("firebaseAuth().getUser(session.uid).catch(() => null)"));
+  assert.ok(page.includes("const user = session.verifiedUserRecord;"));
   assert.ok(page.includes('if (!user || user.disabled || !hasCurrentAdminRole(user.uid, user.customClaims)) redirect("/")'));
   assert.ok(page.indexOf("!hasCurrentAdminRole") < page.indexOf("return <PlazaMap"));
   assert.ok(read("components/Header.tsx").includes('href !== "/campus-map" || user?.isAdmin === true'));

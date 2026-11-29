@@ -874,9 +874,11 @@ async function getSiteSessionUser(req: any, options: any) {
     );
   }
 
-  decodedUser.siteSessionId = sessionHash;
-
-  return decodedUser;
+  // Reuse the authoritative record only within this verified session result.
+  // Keep it out of serialized tokens and do not cache across requests.
+  return Object.defineProperty({ ...decodedUser, siteSessionId: sessionHash }, "verifiedUserRecord", {
+    value: userRecord, enumerable: false, writable: false, configurable: false
+  });
 }
 
 async function getOptionalSiteSessionUser(req: any, options: any) {

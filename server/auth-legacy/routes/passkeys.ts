@@ -84,7 +84,7 @@ async function authorizedAccount(req: LegacyRequest, recent = false) {
   const decoded = await getSiteSessionUser(req, { checkRevoked: true });
   await requireSecurityPanelAccess(req, decoded);
   if (recent) requireRecentLogin(decoded);
-  const user = await admin.auth().getUser(decoded.uid);
+  const user = decoded.verifiedUserRecord ?? await admin.auth().getUser(decoded.uid);
   const email = String(user.email || "").trim().toLowerCase();
   ensureAllowedAucEmail(email, "manage passkeys");
   if (!user.emailVerified) throw error("Verify your AUC email first.", 403);

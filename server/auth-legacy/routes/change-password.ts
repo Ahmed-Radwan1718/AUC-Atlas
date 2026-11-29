@@ -60,7 +60,7 @@ export default async function handler(req: LegacyRequest, res: LegacyReply) {
       return res.status(400).json({ error: "Password must be 10 to 48 characters and include uppercase, lowercase, special, and numeric characters." });
     }
 
-    const userRecord = await admin.auth().getUser(decodedUser.uid);
+    const userRecord = decodedUser.verifiedUserRecord ?? await admin.auth().getUser(decodedUser.uid);
     const email = userRecord.email || decodedUser.email || "";
 
     if (!email) {

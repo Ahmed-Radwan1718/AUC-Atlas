@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, createHmac } from "node:crypto";
 import { FieldValue, Timestamp, type DocumentReference, type DocumentData } from "firebase-admin/firestore";
-import type { DecodedIdToken } from "firebase-admin/auth";
+import type { DecodedIdToken, UserRecord } from "firebase-admin/auth";
 import { firebaseAuth, firestore } from "./firebase";
 import { allowedMime, maxMaterialBytes, safeFileName } from "./materialFiles";
 import { serializeMaterialData } from "./materials";
@@ -78,13 +78,13 @@ function imageKitKeys() {
     throw new MaterialUploadError("ImageKit course-material storage is not configured.", 500);
   return {publicKey, privateKey};
 }
-export async function verifiedMaterialUser(user: DecodedIdToken) {
-  const record = await firebaseAuth().getUser(user.uid);
+export async function verifiedMaterialUser(user: DecodedIdToken, options: { record?: UserRecord; includeProfile?: boolean } = {}) {
+  const record = options.record ?? await firebaseAuth().getUser(user.uid);
   const email = clean(record.email || user.email, 240).toLowerCase();
   if (!record.emailVerified || !email.endsWith("@aucegypt.edu"))
     throw new MaterialUploadError("Please verify your AUC email address before accessing course materials.", 403);
-  const profile = await firestore().collection("users").doc(user.uid).get();
-  const data = profile.data() || {};
+  const data = options.includeProfile === false ? {} :
+    (await firestore().collection("users").doc(user.uid).get()).data() || {};
   return {uid: user.uid, email, displayName:clean(data.fullName || record.displayName || email.split("@")[0] || "AUC student",80),
     photoURL:clean(data.photoURL || record.photoURL,500)};
 }
@@ -95,8 +95,8 @@ export async function totalStoredBytes(uid: string) {
     return clean(data.status, 40).toLowerCase() === "rejected" ? sum : sum + Math.max(0, Number(data.size) || 0);
   },0);
 }
-export async function authorizeMaterial(user: DecodedIdToken, body: Record<string, unknown>) {
-  const profile = await verifiedMaterialUser(user);
+export async function authorizeMaterial(user: DecodedIdToken, body: Record<string, unknown>, record?: UserRecord) {
+  const profile = await verifiedMaterialUser(user, { record });
   const courseCode = clean(body.courseCode, 40).toUpperCase();
   const courseTitle = clean(body.courseTitle, 160);
   const professor = clean(body.professor, 120);
@@ -233,8 +233,8 @@ export async function cancelMaterial(user:DecodedIdToken,body:Record<string,unkn
   }
   return {success:true};
 }
-export async function registerMaterial(user:DecodedIdToken,body:Record<string,unknown>) {
-  const profile = await verifiedMaterialUser(user);
+export async function registerMaterial(user:DecodedIdToken,body:Record<string,unknown>,record?:UserRecord) {
+  const profile = await verifiedMaterialUser(user, { record });
   const authId=clean(body.uploadAuthorizationId,80);
   const submittedPath=clean(body.imagekitFilePath,100);
   const fileId=clean(body.imagekitFileId,160);
