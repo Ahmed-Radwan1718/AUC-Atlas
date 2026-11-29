@@ -453,33 +453,94 @@ test("course search animates result changes without changing search or navigatio
 });
 
 
-test("homepage shares in-flight account and academic reads without retaining settled private data", async () => {
+test("shared UI reads deduplicate, expire, isolate accounts and invalidate on mutations", async () => {
   const source = ts.transpileModule(read("lib/sharedHomepageReads.ts"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText;
   const module = { exports: {} as Record<string, any> };
-  let calls = 0;
+  let calls = 0, now = 1_000, uid = "student-a", denied = false;
+  let blocked: (() => void) | undefined;
+  let blockNext = false;
+  const listeners: Record<string, (event: any) => void> = {};
+  const docListeners: Record<string, (event: any) => void> = {};
+  const doc = { visibilityState: "visible", addEventListener: (name: string, cb: any) => { docListeners[name] = cb; } };
+  const notices: string[] = [];
   vm.runInNewContext(source, {
-    module, exports: module.exports, AbortController,
-    fetch: async (_url: string, options: any) => {
+    module, exports: module.exports, AbortController, Date: { now: () => now },
+    document: doc,
+    window: {
+      addEventListener: (name: string, cb: any) => { listeners[name] = cb; },
+      setTimeout: () => 1, clearTimeout: () => {},
+      localStorage: { setItem: (_key: string, value: string) => { notices.push(value); } }
+    },
+    fetch: async (url: string, options: any) => {
       calls++;
       assert.equal(options.cache, "no-store");
       assert.equal(options.credentials, "same-origin");
-      return { ok: true, json: async () => ({ signedIn: true }) };
+      const data = url === "/api/me"
+        ? { signedIn: !denied, user: denied ? null : { uid, major: "Engineering", aucId: "private-id", twoFactor: { enabled: true } } }
+        : { degreeProgress: { major: uid }, semesters: [{ name: uid }] };
+      if (blockNext) { blockNext = false; await new Promise<void>(resolve => { blocked = resolve; }); }
+      return { ok: !denied, status: denied ? 401 : 200, json: async () => data };
     }
   });
-  const { readSharedHomepageJson, cancelSharedHomepageReads } = module.exports;
-  const a = readSharedHomepageJson("/api/me");
-  const b = readSharedHomepageJson("/api/me");
+  const { readSharedHomepageJson: readJson, invalidateSharedHomepageReads: invalidate,
+    cancelSharedHomepageReads: cancel, beginSharedSessionTransition: begin, endSharedSessionTransition: end } = module.exports;
+  const a = readJson("/api/me"), b = readJson("/api/me");
   assert.equal(a, b);
-  await Promise.all([a,b]);
+  const first = await a;
   assert.equal(calls, 1);
-  await Promise.all([readSharedHomepageJson("/api/academic-progress"),readSharedHomepageJson("/api/academic-progress")]);
+  assert.equal(first.data.user.uid, "student-a");
+  assert.equal(first.data.user.aucId, undefined);
+  assert.equal(first.data.user.twoFactor, undefined);
+  await readJson("/api/me");
+  assert.equal(calls, 1);
+  const p = await readJson("/api/academic-progress");
+  p.data.degreeProgress.major = "local mutation";
+  const cached = await readJson("/api/academic-progress");
+  assert.equal(cached.data.degreeProgress.major, "student-a");
   assert.equal(calls, 2);
-  await readSharedHomepageJson("/api/me");
+  invalidate("/api/academic-progress");
+  await readJson("/api/academic-progress");
   assert.equal(calls, 3);
-  const cancelled = readSharedHomepageJson("/api/me");
-  cancelSharedHomepageReads();
-  await assert.rejects(cancelled, /cancelled/);
-  assert.equal(calls, 4);
+  assert.ok(notices.every(value => !value.includes("student-a")));
+  now += 16_000;
+  await readJson("/api/me");
+  await readJson("/api/academic-progress");
+  assert.equal(calls, 5);
+  // Hidden tabs discard settled data.
+  doc.visibilityState = "hidden";
+  docListeners.visibilitychange({});
+  doc.visibilityState = "visible";
+  await readJson("/api/me");
+  assert.equal(calls, 6);
+  // Cross-tab session changes clear identity, pending reads and settled data.
+  listeners.storage({ key: "auc-atlas-cache-invalidation", newValue: '{"kind":"session"}' });
+  uid = "student-b";
+  assert.equal((await readJson("/api/me")).data.user.uid, "student-b");
+  assert.equal((await readJson("/api/academic-progress")).data.degreeProgress.major, "student-b");
+  assert.equal(calls, 8);
+  // No response started before invalidation may repopulate the cache.
+  invalidate("/api/academic-progress");
+  blockNext = true;
+  const old = readJson("/api/academic-progress");
+  invalidate("/api/academic-progress");
+  blocked!();
+  await old;
+  await readJson("/api/academic-progress");
+  assert.equal(calls, 10);
+  // In-flight results cannot survive logout.
+  invalidate("/api/semester-plan");
+  blockNext = true;
+  const stale = readJson("/api/semester-plan");
+  begin();
+  blocked!();
+  await assert.rejects(stale, /cancelled/);
+  await assert.rejects(readJson("/api/me"), /cancelled/);
+  end();
+  denied = true;
+  await readJson("/api/me");
+  await readJson("/api/me");
+  assert.equal(calls, 13);
+  cancel();
 });

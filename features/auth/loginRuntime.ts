@@ -1,6 +1,7 @@
 // @ts-nocheck
 // Original AUC Atlas login, email-code, authenticator-recovery behavior.
 // This temporary compatibility module runs after the React page mounts.
+import { endSharedSessionTransition } from "../../lib/sharedHomepageReads";
 import { getApps, initializeApp } from "firebase/app";
 import { startAuthentication, browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import {
@@ -46,6 +47,7 @@ export function initializeLogin() {
     }
 
     function clearLocalSignedInState() {
+      endSharedSessionTransition();
       try {
         localStorage.removeItem("auc-atlas-signed-in");
         localStorage.removeItem("aucAtlasSignedIn");
@@ -55,6 +57,7 @@ export function initializeLogin() {
     }
 
     function markLocalSignedIn(user) {
+      endSharedSessionTransition();
       try {
         localStorage.setItem("auc-atlas-signed-in", "1");
         localStorage.setItem("aucAtlasSignedIn", "true");

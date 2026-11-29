@@ -216,10 +216,11 @@ export default function HomeSearch({ scope = "all" }: { scope?: SearchScope }) {
   useEffect(() => {
     if (query.length < 2 || !searchesMaterials) return;
     let cancelled = false;
+    const controller = new AbortController();
     const timeout = window.setTimeout(async () => {
       try {
         const response = await fetch("/api/search-materials?q=" + encodeURIComponent(query), {
-          credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }
+          credentials: "same-origin", cache: "no-store", signal: controller.signal, headers: { Accept: "application/json" }
         });
         const data = await response.json().catch(() => ({}));
         if (!cancelled) setMaterialState({
@@ -230,7 +231,7 @@ export default function HomeSearch({ scope = "all" }: { scope?: SearchScope }) {
         if (!cancelled) setMaterialState({ loading: false, locked: false, materials: [] });
       }
     }, 650);
-    return () => { cancelled = true; window.clearTimeout(timeout); };
+    return () => { cancelled = true; controller.abort(); window.clearTimeout(timeout); };
   }, [query, searchRevision, searchesMaterials]);
 
   useEffect(() => { setActiveIndex(-1); }, [scope]);

@@ -2,6 +2,8 @@
 // Existing AUC Atlas interaction logic retained during the TypeScript migration.
 // The legacy DOM implementation is isolated so the new application uses no standalone JS files.
 
+import { readSharedHomepageJson, invalidateSharedHomepageReads } from "../../lib/sharedHomepageReads";
+
 export function mountGpaCalculator() {
   const root = document.querySelector("#gpa-semesters");
   if (!root || root.getAttribute("data-atlas-initialized") === "true") return;
@@ -706,6 +708,7 @@ export function mountGpaCalculator() {
           );
         }
 
+        invalidateSharedHomepageReads("/api/academic-progress");
         showGpaSaveMessage(
           "GPA plan saved.",
           "success"
@@ -725,17 +728,7 @@ export function mountGpaCalculator() {
 
     async function loadSavedGpaCalculator() {
       try {
-        const response = await fetch(
-          "/api/academic-progress",
-          {
-            method: "GET",
-            credentials: "same-origin",
-            cache: "no-store",
-            headers: {
-              Accept: "application/json"
-            }
-          }
-        );
+        const { response, data } = await readSharedHomepageJson("/api/academic-progress");
 
         if (
           response.status === 401 ||
@@ -748,11 +741,7 @@ export function mountGpaCalculator() {
           return;
         }
 
-        const data = await response
-          .json()
-          .catch(function () {
-            return {};
-          });
+        
 
         if (!response.ok) {
           throw new Error(
