@@ -752,7 +752,8 @@ function clearSiteSessionCookie(res: any) {
   clearCookie(res, SITE_SESSION_ID_COOKIE_NAME);
 }
 
-async function getSiteSessionUser(req: any, options: any) {
+// Return the authoritative record together with the verified token for this request only.
+async function getSiteSessionContext(req: any, options: any) {
   const settings = options || {};
   const sessionCookie = getCookie(
     req,
@@ -795,10 +796,10 @@ async function getSiteSessionUser(req: any, options: any) {
         settings.checkRevoked !== false
       );
 
-  await ensureDecodedUserHasAllowedAucEmail(
-    decodedUser,
-    "continue"
-  );
+  // Preserve the token-email policy, but use the same authoritative record
+  // for the missing-token-email fallback and the account check.
+  const tokenEmail = cleanAuthEmail(decodedUser.email);
+  if (tokenEmail) ensureAllowedAucEmail(tokenEmail, "continue");
 
   const userRecord = await admin.auth()
     .getUser(decodedUser.uid);
@@ -876,6 +877,11 @@ async function getSiteSessionUser(req: any, options: any) {
 
   decodedUser.siteSessionId = sessionHash;
 
+  return { decodedUser, userRecord };
+}
+
+async function getSiteSessionUser(req: any, options: any) {
+  const { decodedUser } = await getSiteSessionContext(req, options);
   return decodedUser;
 }
 
@@ -1418,6 +1424,7 @@ export {
   clearSiteSessionCookie,
   clearCurrentSiteSession,
   getSiteSessionUser,
+  getSiteSessionContext,
   getOptionalSiteSessionUser,
   ensureSiteSessionRecord,
   getCurrentSiteSessionHash,
