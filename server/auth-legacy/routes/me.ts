@@ -4,7 +4,7 @@ import { hasCurrentAdminRole } from "../../adminRole";
 const admin = require("../_lib/firebaseAdmin").default;
 
 const {
-  getOptionalSiteSessionUser,
+  getSiteSessionContext,
   getSiteSessionUser
 } = require("../_lib/securityHelpers");
 const {
@@ -324,11 +324,9 @@ export default async function handler(req: LegacyRequest, res: LegacyReply) {
       return res.status(405).json({ error: "Method not allowed" });
     }
 
-    const decodedUser = await getSiteSessionUser(req, {
+    const { decodedUser, userRecord } = await getSiteSessionContext(req, {
       checkRevoked: true
     });
-
-    const userRecord = await admin.auth().getUser(decodedUser.uid);
     const userDoc = await admin.firestore().collection("users").doc(decodedUser.uid).get();
     const userData = userDoc.exists ? userDoc.data() || {} : {};
 

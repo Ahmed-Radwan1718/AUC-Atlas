@@ -83,9 +83,7 @@ function harness(indexReady = true) {
           assert.equal(key, "courseMaterials");
           return collection;
         } }),
-        firebaseAuth: () => ({ getUser: async () => ({
-          email: "student@aucegypt.edu", emailVerified: true
-        }) })
+        firebaseAuth: () => { throw Error("Material search must not repeat the verified session's account lookup"); }
       };
       if (name === "../../../server/session") return {
         optionalSessionUser: async () => {
@@ -123,6 +121,7 @@ test("material search only queries approved materials, and reuses warm instance 
     { status: "approved", field: "createdAt", limit: 100 }
   ]);
   assert.equal(app.unfilteredQueries, 0);
+  assert.equal(app.sessionChecks, 2, "Each request must independently verify its session");
 });
 
 test("material search cannot silently run a 100-document unfiltered fallback", async () => {
