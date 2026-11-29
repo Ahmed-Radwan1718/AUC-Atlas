@@ -90,7 +90,7 @@ function harness(indexReady = true) {
       if (name === "../../../server/session") return {
         optionalSessionUser: async () => {
           sessionChecks += 1;
-          return { uid: "student", email: "student@aucegypt.edu" };
+          return { uid: "student", email: "student@aucegypt.edu", verifiedUserRecord: { email: "student@aucegypt.edu", emailVerified: true } };
         }
       };
       if (name === "../../../server/security") return {

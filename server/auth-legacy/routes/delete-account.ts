@@ -350,10 +350,8 @@ export default async function handler(req: LegacyRequest, res: LegacyReply) {
       );
     }
 
-    const userRecord =
-      await admin.auth().getUser(
-        decodedUser.uid
-      );
+    const userRecord = decodedUser.verifiedUserRecord ??
+      await admin.auth().getUser(decodedUser.uid);
     const email = String(
       userRecord.email ||
         decodedUser.email ||

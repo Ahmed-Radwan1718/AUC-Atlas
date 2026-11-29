@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const base = path.dirname(fileURLToPath(import.meta.url));
 const read = (name: string) => readFileSync(path.resolve(base,"..",name),"utf8");
 type JsonResponse = { body: Record<string,any>; status: number; headers: Record<string,string> };
-type Session = { uid: string } | null;
+type Session = { uid: string; email: string; verifiedUserRecord: { email: string; emailVerified: boolean } } | null;
 function response(body: Record<string,any>, options?: {status?:number;headers?:Record<string,string>}):JsonResponse {
   return { body, status: options?.status || 200, headers: options?.headers || {} };
 }
@@ -17,7 +17,7 @@ function runRoute(file: string, authenticated: boolean) {
   let reviewReads = 0;
   let materialReads = 0;
   let authorizedReadCalls = 0;
-  const session: Session = authenticated ? {uid:"verified-auc-student"} : null;
+  const session: Session = authenticated ? {uid:"verified-auc-student", email:"student@aucegypt.edu", verifiedUserRecord:{email:"student@aucegypt.edu",emailVerified:true}} : null;
   const mockReview = {
     ReviewError: class ReviewError extends Error {statusCode = 400; retryAfterSeconds?:number;},
     professorReviews: async () => {authorizedReadCalls++; return [{id:"review-private"}];},

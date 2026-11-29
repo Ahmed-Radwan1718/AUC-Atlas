@@ -59,7 +59,7 @@ export async function GET(request: NextRequest) {
     if (cursor && !/^[a-zA-Z0-9_-]{1,160}$/.test(cursor))
       return NextResponse.json({ error: "Invalid materials page cursor." }, { status: 400, headers });
 
-    await verifiedMaterialUser(user);
+    await verifiedMaterialUser(user, { record: user.verifiedUserRecord, includeProfile: false });
     await consumeRateLimit({
       scope: "material-directory-user", identifier: user.uid,
       maxAttempts: 30, windowMs: 60 * 1000,

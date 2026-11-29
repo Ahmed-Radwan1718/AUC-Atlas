@@ -13,7 +13,7 @@ export async function GET(request:NextRequest){
   const user=await optionalSessionUser(request);
   if(!user)return NextResponse.json({error:"Sign in to access course files."},{status:401,headers:jsonHeaders});
   try {
-    await verifiedMaterialUser(user);
+    await verifiedMaterialUser(user, { record: user.verifiedUserRecord, includeProfile: false });
     await consumeRateLimit({
       scope:"course-material-download-user",identifier:user.uid,
       maxAttempts:120,windowMs:10*60*1000,

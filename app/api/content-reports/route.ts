@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
-import { firestore, firebaseAuth } from "../../../server/firebase";
+import { firestore } from "../../../server/firebase";
 import { optionalSessionUser } from "../../../server/session";
 import { consumeRateLimit, RateLimitError } from "../../../server/security";
 
@@ -49,7 +49,7 @@ export async function POST(request:NextRequest){
   const user=await optionalSessionUser(request);
   if(!user)return NextResponse.json({error:"not-signed-in"},{status:401,headers});
   try {
-    const record=await firebaseAuth().getUser(user.uid);
+    const record=user.verifiedUserRecord;
     const email=clean(record.email||user.email,240).toLowerCase();
     if(!record.emailVerified||!email.endsWith("@aucegypt.edu"))
       throw new ReportError("Please verify your AUC email address before reporting content.",403);

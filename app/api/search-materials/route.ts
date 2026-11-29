@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { DocumentData } from "firebase-admin/firestore";
-import { firestore, firebaseAuth } from "../../../server/firebase";
+import { firestore } from "../../../server/firebase";
 import { optionalSessionUser } from "../../../server/session";
 import { consumeRateLimit, RateLimitError } from "../../../server/security";
 
@@ -58,7 +58,7 @@ export async function GET(request: NextRequest) {
   try {
     const decoded = await optionalSessionUser(request);
     if (!decoded?.uid) return NextResponse.json({ materials: [], materialsLocked: true }, { headers });
-    const user = await firebaseAuth().getUser(decoded.uid);
+    const user = decoded.verifiedUserRecord;
     const email = String(user.email || decoded.email || "").trim().toLowerCase();
     if (!user.emailVerified || !email.endsWith("@aucegypt.edu")) {
       return NextResponse.json({ materials: [], materialsLocked: true }, { headers });

@@ -87,10 +87,8 @@ async function ensureAdminUser(req: any) {
     await getSiteSessionUser(req, {
       checkRevoked: true
     });
-  const userRecord =
-    await admin.auth().getUser(
-      decodedUser.uid
-    );
+  const userRecord = decodedUser.verifiedUserRecord ??
+    await admin.auth().getUser(decodedUser.uid);
   const allowedByEnvironment =
     getConfiguredAdminUids().has(
       decodedUser.uid
